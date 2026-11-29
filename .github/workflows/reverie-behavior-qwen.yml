@@ -1,9 +1,10 @@
-name: Reverie frozen Qwen behavior compression
+name: Reverie frozen Qwen competence diagnostic
 on:
   pull_request:
     branches: [main]
     paths:
       - 'experiments/reverie_behavior_qwen.py'
+      - 'experiments/reverie_competence_qwen.py'
       - '.github/workflows/reverie-behavior-qwen.yml'
   workflow_dispatch:
 permissions:
@@ -28,12 +29,13 @@ jobs:
           OMP_NUM_THREADS: '4'
           MKL_NUM_THREADS: '4'
         run: |
-          mkdir -p reverie_results
-          python -u experiments/reverie_behavior_qwen.py --seeds 2 --steps 24 --records 128 2>&1 | tee reverie_results/run.log
+          set -o pipefail
+          mkdir -p competence_results
+          python -u experiments/reverie_competence_qwen.py 2>&1 | tee competence_results/run.log
       - name: Preserve results even on failure
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: reverie-qwen-compression-results
-          path: reverie_results/
+          name: reverie-qwen-competence-results
+          path: competence_results/
           if-no-files-found: warn
