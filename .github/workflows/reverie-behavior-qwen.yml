@@ -1,0 +1,39 @@
+name: Reverie frozen Qwen behavior compression
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'experiments/reverie_behavior_qwen.py'
+      - '.github/workflows/reverie-behavior-qwen.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU inference stack
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.7.1 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.1 safetensors
+      - name: Run frozen model experiment
+        env:
+          HF_HUB_DISABLE_TELEMETRY: '1'
+          OMP_NUM_THREADS: '4'
+          MKL_NUM_THREADS: '4'
+        run: |
+          mkdir -p reverie_results
+          python -u experiments/reverie_behavior_qwen.py --seeds 2 --steps 24 --records 128 2>&1 | tee reverie_results/run.log
+      - name: Preserve results even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reverie-qwen-compression-results
+          path: reverie_results/
+          if-no-files-found: warn
