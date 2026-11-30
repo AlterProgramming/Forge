@@ -1,0 +1,37 @@
+name: Reverie equity observations data acquisition
+on:
+  push:
+    branches: [research/reverie-equity-observations-20261129]
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pandas pyarrow
+      - name: Acquire historical equity records
+        run: |
+          curl --fail --location --retry 2 --max-time 120 'https://stockdataarchive.com/samples/AAPL_2026-11-09_trades.parquet' -o trades.parquet
+          python - <<'PY'
+          import pandas as pd, hashlib, json
+          from pathlib import Path
+          d=pd.read_parquet('trades.parquet')
+          print('columns',d.columns.tolist(), 'rows',len(d))
+          assert len(d)>500000
+          d=d.sort_values('ts_event',kind='stable')
+          s=d[['ts_event','price','size']].copy()
+          s.to_csv('equity_stream.csv.gz',index=False,compression='gzip')
+          meta=dict(rows=len(s),columns=s.columns.tolist(),source_sha256=hashlib.sha256(Path('trades.parquet').read_bytes()).hexdigest(),purpose='Historical observational representation research only; no trading, forecasts or profit objective.')
+          Path('manifest.json').write_text(json.dumps(meta,indent=2))
+          print(meta)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: historical-equity-observations
+          path: |
+            equity_stream.csv.gz
+            manifest.json
