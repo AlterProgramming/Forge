@@ -38,7 +38,7 @@ jobs:
           assert len(d)>500000
           g=train.groupby('id',sort=False)
           obj=g.agg(n=('q','size'),q=('q','sum'),v=('v','sum'),last=('p','last'),unique=('p','nunique'))
-          rules=obj[(obj.n>=2)&(obj.unique==1)].last
+          rules=obj.loc[(obj.n>=2)&(obj.unique==1),'last']
           mode=g.p.agg(lambda s:s.value_counts().idxmax())
           def score(pred):
               yes=pred.notna()
