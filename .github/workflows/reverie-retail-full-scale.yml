@@ -1,0 +1,65 @@
+name: Reverie retail full-scale offline baseline
+on:
+  push:
+    branches: [research/reverie-retail-full-scale]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pandas openpyxl
+      - name: Acquire and evaluate
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 'https://archive.ics.uci.edu/static/public/352/online+retail.zip' -o retail.zip
+          python - <<'PY'
+          import pandas as pd, numpy as np, zipfile, json, hashlib, time
+          from collections import Counter
+          from pathlib import Path
+          t=time.monotonic()
+          z=zipfile.ZipFile('retail.zip')
+          f=next(x for x in z.namelist() if x.lower().endswith('.xlsx'))
+          d=pd.read_excel(z.open(f),usecols=['StockCode','Quantity','UnitPrice','InvoiceDate'])
+          raw=len(d)
+          d=d.dropna().sort_values('InvoiceDate',kind='stable')
+          d['id']=pd.factorize(d.StockCode)[0]
+          d['p']=(d.UnitPrice*100).round().astype('int64')
+          d['q']=d.Quantity.astype('int64')
+          d['v']=d.p*d.q
+          # Keep observations with identical timestamps on the same side.
+          cut=d.InvoiceDate.iloc[int(len(d)*0.7)]
+          train=d[d.InvoiceDate<cut].copy()
+          test=d[d.InvoiceDate>=cut].copy()
+          assert len(d)>500000
+          g=train.groupby('id',sort=False)
+          obj=g.agg(n=('q','size'),q=('q','sum'),v=('v','sum'),last=('p','last'),unique=('p','nunique'))
+          rules=obj[(obj.n>=2)&(obj.unique==1)].last
+          mode=g.p.agg(lambda s:s.value_counts().idxmax())
+          def score(pred):
+              yes=pred.notna()
+              return dict(covered=int(yes.sum()),correct=int((yes & (pred==test.p)).sum()),total=len(test))
+          rp=test.id.map(rules)
+          lp=test.id.map(obj['last'])
+          mp=test.id.map(mode)
+          rng=np.random.default_rng(29)
+          keys=obj.index.to_numpy()
+          a=0
+          for _ in range(100):
+              ids=rng.choice(keys,10,replace=False)
+              x=obj.loc[ids,['n','q','v']].sum().to_numpy()
+              s=train[train.id.isin(ids)]
+              y=np.array([len(s),s.q.sum(),s.v.sum()])
+              a+=int(np.array_equal(x,y))
+          result=dict(raw_rows=raw,valid_rows=len(d),train_rows=len(train),test_rows=len(test),split_time=str(cut),entities=len(keys),rules=len(rules),rule=score(rp),last=score(lp),mode=score(mp),matched_last=score(lp.where(rp.notna())),composition_correct=a,composition_total=100,scan_row_accesses=len(train)*100,materialized_accesses=len(train)+1000,archive_sha256=hashlib.sha256(Path('retail.zip').read_bytes()).hexdigest(),elapsed_seconds=time.monotonic()-t,objective='No forecast feedback; hand-coded aggregation and consistency rules; not a full Reverie implementation.')
+          Path('results.json').write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: retail-full-scale-results
+          path: results.json
