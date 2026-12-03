@@ -18,7 +18,7 @@ with torch.inference_mode():
    for route in [0,1]:
     prompt=(f"1 {op} 2 = {3 if op=='+' else 2}\n2 {op} 2 = 4\n{a} {op} {b} =" if route==0 else f"Calculate: {a}{op}{b}=")
     ids=t(prompt,return_tensors="pt").input_ids
-    suffix=" "+str(ans) if route==0 else str(ans)
+    suffix=str(ans)
     full=t(prompt+suffix,return_tensors="pt").input_ids
     assert torch.equal(full[:,:ids.shape[1]],ids) and full.shape[1]==ids.shape[1]+1
     target=int(full[0,-1])
