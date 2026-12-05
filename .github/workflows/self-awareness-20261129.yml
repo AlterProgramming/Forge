@@ -1,4 +1,4 @@
-name: Qwen self awareness run 16
+name: Qwen self awareness run 18
 on:
   push:
     branches: [research/qwen-self-awareness-20261129]
@@ -12,12 +12,12 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install transformers==4.57.1 scikit-learn
-      - run: python research/self_awareness/run16.py
+      - run: pip install transformers==4.57.1
+      - run: python research/self_awareness/run18.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: self-awareness-run16
+          name: self-awareness-run18
           path: |
-            rows16.json
-            results16.json
+            rows18.json
+            results18.json
