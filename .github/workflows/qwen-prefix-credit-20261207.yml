@@ -1,0 +1,41 @@
+name: Qwen prefix credit and fading
+on:
+  push:
+    branches:
+      - research/qwen-prefix-credit-20261207
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU runtime
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install 'transformers>=4.51,<5' accelerate safetensors huggingface_hub
+          python -m pip freeze > rewrite_requirements.txt
+      - name: Execute actual frozen Qwen
+        run: |
+          set -o pipefail
+          python -u experiments/qwen-developmental-degeneracy/prefix_credit_20261207.py 2>&1 | tee rewrite_log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-prefix-credit
+          path: |
+            rewrite_results.json
+            rewrite_splits.json
+            rewrite_seed*.pt
+            rewrite_log.txt
+            rewrite_requirements.txt
+          if-no-files-found: warn
