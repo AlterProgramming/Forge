@@ -1,0 +1,27 @@
+name: Rhythm memory capacity
+on:
+  push:
+    branches: [research/rhythm-memory-20261206]
+    paths: [.github/workflows/rhythm-memory.yml, rhythm_memory.py]
+permissions:
+  contents: read
+jobs:
+  recall:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [11,22,33,44,55]
+        group: [0,1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install --index-url https://download.pytorch.org/whl/cpu torch
+      - run: python -u rhythm_memory.py ${{ matrix.seed }} ${{ matrix.group }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory-${{ matrix.seed }}-${{ matrix.group }}
+          path: results/
