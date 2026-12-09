@@ -1,0 +1,45 @@
+name: Qwen workspace channel and late residual intervention
+on:
+  push:
+    branches:
+      - research/qwen-workspace-channel-20261209
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [0, 1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU runtime
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+          python -m pip install 'transformers>=4.51,<5' accelerate safetensors huggingface_hub
+          python -m pip freeze > channel_requirements.txt
+      - name: Execute actual Qwen channel probe and training
+        run: |
+          set -o pipefail
+          python -u experiments/qwen-developmental-degeneracy/workspace_channel_20261209.py --seed ${{ matrix.seed }} 2>&1 | tee channel_log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-channel-seed-${{ matrix.seed }}
+          path: |
+            channel_results_seed*.json
+            channel_splits_seed*.json
+            channel_seed*.pt
+            channel_log.txt
+            channel_requirements.txt
+          if-no-files-found: warn
