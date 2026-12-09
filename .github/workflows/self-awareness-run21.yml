@@ -1,0 +1,31 @@
+name: Qwen self awareness run 21
+on:
+  push:
+    branches:
+      - research/qwen-self-awareness-run21-20261209
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU inference and evaluation dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.1 scikit-learn
+      - name: Compile and run graded perturbations
+        run: |
+          python -m py_compile research/self_awareness/run21.py
+          python -u research/self_awareness/run21.py
+      - name: Preserve calibration, holdout and protocol
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: self-awareness-run21
+          path: |
+            run21_artifacts/
+            research/self_awareness/run21.py
+          if-no-files-found: warn
