@@ -1,0 +1,180 @@
+name: Modulo organized lifetime 100M
+on:
+  push:
+    branches:
+      - 'research/modulo-organized-100m-20261209'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: modulo-organized-100m-20261209
+  cancel-in-progress: false
+jobs:
+  continue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install matching CPU dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Verify and unpack original checkpoint
+        run: |
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp run_stage.py experiment/
+          cd experiment
+          python org_advance.py --verify | tee run/initial_verified.json
+          python -c 'import json; assert json.load(open("run/initial_verified.json"))["ticks"]==59535000'
+      - name: Continue to 64785000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 617000
+      - name: Preserve verified checkpoint 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-64785000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 70035000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 667000
+      - name: Preserve verified checkpoint 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-70035000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 75285000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 717000
+      - name: Preserve verified checkpoint 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-75285000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 80535000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 767000
+      - name: Preserve verified checkpoint 4
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-80535000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 85785000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 817000
+      - name: Preserve verified checkpoint 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-85785000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 91035000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 867000
+      - name: Preserve verified checkpoint 6
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-91035000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 96285000 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 917000
+      - name: Preserve verified checkpoint 7
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-96285000-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 100000005 ticks
+        working-directory: experiment
+        run: python -u run_stage.py --target 952381
+      - name: Preserve verified checkpoint 8
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-100000005-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/run/checkpoint.pt
+            experiment/run/log.jsonl
+            experiment/run/audit.json
+            experiment/run/verified.json
+            experiment/run/summary.json
+            experiment/run/state.csv
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify exact terminal lifetime
+        working-directory: experiment
+        run: |
+          python org_advance.py --verify
+          python -c 'import json; s=json.load(open("run/summary.json")); assert s["target_reached"] and s["ticks"]==100000005'
+      - name: Preserve latest recovery checkpoint even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-recovery-attempt-${{ github.run_attempt }}
+          path: experiment/run/
+          if-no-files-found: warn
+          retention-days: 30

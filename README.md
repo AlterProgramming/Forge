@@ -1,9 +1,3 @@
-# Forge
+# Modulo organized lifetime: 100M
 
-Shared source for Forge experiments and production-bound systems.
-
-## Projects
-
-- `avatarforge/`: avatar construction, rendering, motion, and hair research.
-
-Generated models, videos, caches, and other heavy artifacts are reproducible outputs and are not committed by default. Source, tests, configuration, and provenance belong in Git.
+Isolated research branch, intentionally contains only this experiment. Starting checkpoint 59,535,000 ticks (567,000 training examples). Exact source ZIP SHA-256: 39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41. The existing training code is unchanged. Single sequential trajectory, no reset, no parallel training, no parameter or dataset changes. Target 952,381 examples = 100,000,005 ticks. Stage artifacts hold checkpoint, state, logs and verification. CPU and numerical library differences may change later floating-point results relative to the original local runner. Failed stages can be resumed using the last committed checkpoint; rerunning the original workflow starts from the seed unless recovery is explicitly supplied. This branch does not change main or any Qwen branch.
