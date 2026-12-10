@@ -1,0 +1,143 @@
+name: Modulo oracle 13 and memory 17 to 100M
+on:
+  push:
+    branches:
+      - 'research/modulo-oracle13-memory17-100m'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: modulo-oracle13-memory17-100m
+  cancel-in-progress: false
+jobs:
+  train:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: rare-answer
+            rate: '0.03'
+          - arm: matched-zero
+            rate: '0.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install matching CPU dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Verify source and unpack exact parent
+        run: |
+          sha256sum -c <<'EOF'
+          d039e4272988f63b91873da0df85eaa7cab736f758ad68763c9513dfa1a90534  oracle_kernel.py
+          24f29232feb666852a0d076aa5cbf2af725ea241f9de34ea58cd4c61452b9273  oracle_train.py
+          b45d7897d95b28a4bc35a4775cc62e71015f4f46a164b82da342cf60ca11a7e9  oracle_retry.py
+          EOF
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py oracle_retry.py experiment/
+          cd experiment
+          python org_advance.py --verify
+          python -u oracle_train.py --rate ${{ matrix.rate }} --smoke
+      - name: Train through 64785000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 617000
+      - name: Preserve stage 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-64785000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 70035000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 667000
+      - name: Preserve stage 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-70035000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 75285000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 717000
+      - name: Preserve stage 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-75285000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 80535000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 767000
+      - name: Preserve stage 4
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-80535000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 85785000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 817000
+      - name: Preserve stage 5
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-85785000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 91035000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 867000
+      - name: Preserve stage 6
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-91035000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 96285000 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 917000
+      - name: Preserve stage 7
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-96285000-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Train through 100000005 ticks
+        working-directory: experiment
+        run: python -u oracle_train.py --rate ${{ matrix.rate }} --target 952381
+      - name: Preserve stage 8
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-100000005-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Frozen retry and retention audit
+        working-directory: experiment
+        run: python -u oracle_retry.py --out oracle_run
+      - name: Preserve terminal result or latest recovery
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oracle13-${{ matrix.arm }}-recovery-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: warn
+          retention-days: 30
