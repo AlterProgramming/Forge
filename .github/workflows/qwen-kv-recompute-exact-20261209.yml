@@ -1,0 +1,31 @@
+name: Qwen computational KV reconstruction
+on:
+  push:
+    branches: ['research/qwen-kv-compaction-20261209']
+    paths: ['.github/workflows/qwen-kv-recompute-exact-20261209.yml', 'experiments/qwen_kv_recompute_exact_20261209.py']
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        problem: [arithmetic, logic, algorithm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3
+      - run: python -u experiments/qwen_kv_recompute_exact_20261209.py --problem ${{ matrix.problem }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kv-recompute-${{ matrix.problem }}
+          path: kv-recompute-${{ matrix.problem }}.json
