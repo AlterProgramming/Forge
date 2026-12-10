@@ -239,11 +239,11 @@ def run(pid):
         def f(module,args,kwargs):obs[i].append((args[0] if args else kwargs["hidden_states"]).detach().clone())
         return f
     hooks=[l.register_forward_pre_hook(hook(i),with_kwargs=True) for i,l in enumerate(core.layers)]
-    r=model(input_ids=ids,use_cache=True);c=r.past_key_values;z=r.logits[0,-1].float();gen=[]
+    r=model(input_ids=ids,use_cache=True);c=r.past_key_values;z=r.logits[0,-1].float();gen=[];historical_times=[]
     for j in range(384):
         t=int(z.argmax());gen.append(t)
         if j==383 or t==tok.eos_token_id:break
-        r=base.step(c,t,prompt+j);c=r.past_key_values;z=r.logits[0,-1].float()
+        ts=time.perf_counter();r=base.step(c,t,prompt+j);c=r.past_key_values;z=r.logits[0,-1].float();historical_times.append(time.perf_counter()-ts)
     for h in hooks:h.remove()
     if gen[-1]==tok.eos_token_id:raise RuntimeError("early EOS before pivot")
     states={i:torch.cat(xs,dim=1) for i,xs in obs.items()};del obs
@@ -307,16 +307,17 @@ def run(pid):
             emitted,logits,s=engine.verify(inp,pairs if blocks==0 else None)
             # Update proposal representation only from verified historical activations.
             ts=time.perf_counter()
+            capture_bytes=sum(B(x) for x in engine.current_inputs.values())
             compact.append({i:x[:,:len(emitted)] for i,x in engine.current_inputs.items()})
             engine.current_inputs={}
             guesses=len(inp)-1;vsec=s["seconds"]+time.perf_counter()-ts
-            vpeak=s["peak"]+compact.size()
+            vpeak=s["peak"]+compact.size()+capture_bytes
             if first is None:first=(s["initial_keys_equal"],s["initial_values_equal"])
         if blocks==0:del pairs
         blocks+=1;dt+=psec;vt+=vsec;peak=max(peak,ppeak,vpeak);proposed+=guesses;accepted+=len(emitted)-1;emitted_count+=len(emitted)
         current_n=len(engine.tape) if engine is not None else len(tape)
         maxfraction=max(maxfraction,storage()/(raw*current_n/n0))
-        if cfg["cost"]:controller.update(guesses,len(emitted),psec,vsec,dense)
+        if cfg["cost"]:controller.update(guesses,len(emitted),psec,vsec,float(np.median(historical_times)))
         trace.append(dict(block=blocks,proposed=guesses,emitted=len(emitted),seconds=psec+vsec,storage=storage(),next_width=controller.width))
         for j,y in enumerate(emitted):
             bitwise &= torch.equal(logits[j],ref_logits[exact]);maxerr=max(maxerr,float((logits[j]-ref_logits[exact]).abs().max()))
