@@ -1,0 +1,34 @@
+name: Qwen transient draft memory audit
+on:
+  push:
+    branches: ['research/qwen-kv-computation-wave2']
+    paths: ['.github/workflows/qwen-kv-wave2-peak.yml', 'experiments/qwen_kv_wave2_peak.py']
+jobs:
+  experiment:
+    name: Draft ${{ matrix.case }} / ${{ matrix.problem }}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        case: [dense, fp16, int8, int4, stream]
+        problem: [algorithm, logic]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3
+      - run: python -u experiments/qwen_kv_wave2_peak.py --case ${{ matrix.case }} --problem ${{ matrix.problem }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kv-peak-${{ matrix.case }}-${{ matrix.problem }}
+          path: kv-peak-*.json
