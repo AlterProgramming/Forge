@@ -2,7 +2,7 @@ name: Qwen self awareness run 22
 on:
   push:
     branches:
-      - research/qwen-self-awareness-run22-22261226
+      - research/qwen-self-awareness-run22-20261209
 jobs:
   study:
     runs-on: ubuntu-latest
