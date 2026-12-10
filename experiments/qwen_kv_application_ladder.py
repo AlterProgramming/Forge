@@ -1,4 +1,4 @@
-import argparse,copy,hashlib,json,math,os,re,struct,tempfile,time
+import argparse,copy,hashlib,inspect,json,math,os,re,struct,tempfile,time
 import numpy as np
 import torch
 from transformers import DynamicCache
@@ -106,7 +106,8 @@ def mask(x,start):
 
 def forward(c,ids,start):
     x=torch.tensor([ids],dtype=torch.long);p=torch.arange(start,start+len(ids))
-    return model(input_ids=x,past_key_values=c,position_ids=p[None],cache_position=p,use_cache=True)
+    extra={'logits_to_keep':1} if 'logits_to_keep' in inspect.signature(model.forward).parameters else {}
+    return model(input_ids=x,past_key_values=c,position_ids=p[None],cache_position=p,use_cache=True,**extra)
 
 def shallow(c):
     out=DynamicCache()
@@ -245,9 +246,17 @@ def roundtrip(s,folder,label,pending=None):
     return dict(label=label,bytes=size,write_seconds=write,read_seconds=read,byte_identical=same),p
 
 def init_root(body,cfg):
-    ids=prefix(body);obs={i:[] for i in range(L)}
+    ids=prefix(body)
+    compact=w2.CompactInputs.__new__(w2.CompactInputs);compact.cfg=cfg;compact.n=len(ids);compact.blocks={i:[] for i in range(1,L)}
+    encoding=[0.]
     def hook(i):
-        def f(module,args,kwargs):obs[i].append((args[0] if args else kwargs["hidden_states"]).detach().clone())
+        def f(module,args,kwargs):
+            if i==0:return
+            ts=time.perf_counter()
+            x=args[0] if args else kwargs["hidden_states"]
+            h=module.input_layernorm(x.float())
+            compact.blocks[i].append(w2.Block(h,cfg))
+            encoding[0]+=time.perf_counter()-ts
         return f
     hooks=[l.register_forward_pre_hook(hook(i),with_kwargs=True) for i,l in enumerate(core.layers)]
     c=DynamicCache();ts=time.perf_counter()
@@ -255,10 +264,9 @@ def init_root(body,cfg):
         r=forward(c,ids[a:a+CHUNK],a);c=r.past_key_values
     seconds=time.perf_counter()-ts
     for h in hooks:h.remove()
-    states={i:torch.cat(xs,dim=1) for i,xs in obs.items()};del obs
-    ts=time.perf_counter();compact=w2.CompactInputs(states,cfg);encode_seconds=time.perf_counter()-ts
-    del states,r
-    return Dense(c,ids),Packed(ids,compact,cfg),dict(tokens=len(ids),dense_bytes=dense_size(c),packed_bytes=B(torch.tensor(ids,dtype=torch.long))+compact.size(),prefill_seconds=seconds,encode_seconds=encode_seconds)
+    del r
+    assert all(sum(b.shape[1] for b in bs)==len(ids) for bs in compact.blocks.values())
+    return Dense(c,ids),Packed(ids,compact,cfg),dict(tokens=len(ids),dense_bytes=dense_size(c),packed_bytes=B(torch.tensor(ids,dtype=torch.long))+compact.size(),prefill_seconds=seconds-encoding[0],encode_seconds=encoding[0],total_build_seconds=seconds)
 
 def q_for(op,session):
     if op["tool"]:
