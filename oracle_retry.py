@@ -2,6 +2,7 @@
 import argparse, hashlib, json, pathlib
 import numpy as np
 import torch
+from extension import restore
 from oracle_train import setup, packet, randoms, encode, pred, GROUPS, verify, START, TARGET, init_special
 P=pathlib.Path(__file__).resolve().parent
 @torch.no_grad()
@@ -10,7 +11,7 @@ def main():
     out=P/a.out;cp=out/'checkpoint.pt';before=hashlib.sha256(cp.read_bytes()).hexdigest();src=torch.load(P/'inherited_core.pt',weights_only=True);parent=P/'run/checkpoint.pt';q0=torch.load(parent,weights_only=True);q=torch.load(cp,weights_only=True)
     with np.load(P/'dataset.npz') as f:d={k:f[k] for k in f.files}
     verify(q,src,d,q['rate'],hashlib.sha256(parent.read_bytes()).hexdigest());assert q['step']==TARGET
-    m,_,_=setup(src,q0);m.load_state_dict(q['model']);m.eval();m.requires_grad_(False)
+    m,mom,_=setup(src,q0);restore(m,mom,q['model']['V'].shape[1]);m.load_state_dict(q['model']);m.eval();m.requires_grad_(False)
     allrows={};summary={}
     # The third mode closes the oracle and wipes its mailbox and memory immediately after a grant.
     for mode in ('off','archive_only','on','after_grant_erase'):

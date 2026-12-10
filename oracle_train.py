@@ -7,6 +7,7 @@ from torch.nn import functional as F
 from train import detach
 from org_advance import encode, target, pred, digest, verify as verify_parent
 from oracle_kernel import FastNetwork
+from extension import PERIOD,PREP,SAMPLES,STRIDE,collect,blocks,append,restore
 P=pathlib.Path(__file__).resolve().parent
 START=567000; TARGET=952381; RESET=3*4096; CAPACITY=32
 REG=('W','b','V','c','R','rb','A','ab')
@@ -33,6 +34,7 @@ def verify(q,src,d,rate,parent_sha):
     assert q['routes'].shape==(6,6) and q['routes'].sum(1).eq((q['step']-START)*105).all()
     s=q['stats'];assert s[2]==s[3]+s[4] and s[2]<=s[0] and s[5]+s[6]==int(q['routes'][:,4].sum()) and (rate!=0 or s[3]==s[7]==0)
     assert q['items'][:,0].sum()==q['step']-START
+    assert q['model']['V'].shape[1]==7+(q['step']-START)//PERIOD and len(q['extensions'])==(q['step']-START)//PERIOD
     assert q['reset_count']==(q['step']-START)//RESET and q['write_count']<=q['reset_count']<=CAPACITY
     st=q['runtime'];assert st['special_memory'].shape==(CAPACITY,4) and st['cooldown'].shape==(6,) and st['special_mailbox'].shape==(6,)
     assert int(st['special_mailbox'].sum())<=6 and q['region_events'][0].sum()==s[2] and q['region_events'][1].sum()==s[4] and q['region_events'][2].sum()==s[3]
@@ -93,7 +95,7 @@ def smoke(m,q):
     print(json.dumps(dict(smoke='pass',independent_requests=True,denial_blackout=93,memory_blackout=17,archive_persistent=True)),flush=True)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--rate',type=float,choices=[0.,.03],required=True);p.add_argument('--target',type=int,default=TARGET);p.add_argument('--out',default='oracle_run');p.add_argument('--smoke',action='store_true');p.add_argument('--quick',action='store_true',help='Local smoke only: truncate evaluation');a=p.parse_args();assert START<a.target<=TARGET;torch.set_num_threads(1);torch.manual_seed(11)
+    p=argparse.ArgumentParser();p.add_argument('--kind',choices=['prepared','shuffled'],required=True);p.add_argument('--rate',type=float,choices=[0.,.03],required=True);p.add_argument('--target',type=int,default=TARGET);p.add_argument('--out',default='oracle_run');p.add_argument('--smoke',action='store_true');p.add_argument('--quick',action='store_true',help='Local smoke only: truncate evaluation');a=p.parse_args();assert START<a.target<=TARGET;torch.set_num_threads(1);torch.manual_seed(11)
     src=torch.load(P/'inherited_core.pt',weights_only=True);parent=P/'run/checkpoint.pt';parent_sha=hashlib.sha256(parent.read_bytes()).hexdigest();q0=torch.load(parent,weights_only=True)
     with np.load(P/'dataset.npz') as f:d={k:f[k] for k in f.files}
     verify_parent(q0,src,d);assert q0['step']==START
@@ -106,8 +108,9 @@ def main():
     # item columns: attempts, hits, grant episodes, hits with grant, hits without grant after prior grant, hits without grant before prior grant, prior-grant no-help attempts, pre-grant no-help attempts
     items=torch.zeros(4096,8,dtype=torch.long);coverage=torch.zeros(4096,dtype=torch.bool);inherited=q0['online_coverage']|q0['audit_coverage'];out=P/a.out;out.mkdir(exist_ok=True);cp=out/'checkpoint.pt'
     if a.smoke:smoke(m,q0);return
+    records=[];extensions=[]
     if cp.exists():
-        q=torch.load(cp,weights_only=True);verify(q,src,d_full,a.rate,parent_sha);m.load_state_dict(q['model']);mom=q['mom'];opt.load_state_dict(q['optimizer']);st=q['runtime'];cnt=q['cnt'];first=q['step'];position=q['position'];routes=q['routes'];stats=q['stats'];items=q['items'];coverage=q['coverage'];baseline=q['baseline'];reset_count=q['reset_count'];write_count=q['write_count'];region_events=q['region_events'];boundary_events=q['boundary_events']
+        q=torch.load(cp,weights_only=True);verify(q,src,d_full,a.rate,parent_sha);assert q['kind']==a.kind;records=q['records'];extensions=q['extensions'];restore(m,mom,q['model']['V'].shape[1]);m.load_state_dict(q['model']);mom=q['mom'];opt.load_state_dict(q['optimizer']);st=q['runtime'];cnt=q['cnt'];first=q['step'];position=q['position'];routes=q['routes'];stats=q['stats'];items=q['items'];coverage=q['coverage'];baseline=q['baseline'];reset_count=q['reset_count'];write_count=q['write_count'];region_events=q['region_events'];boundary_events=q['boundary_events']
     else:
         smoke(m,q0)
     assert first<=a.target
@@ -137,17 +140,44 @@ def main():
             opt.step()
         hit=pred(z)==r;g=int(st['stats'][3])>0;prior=bool(items[item,2]);items[item,0]+=1;items[item,1]+=hit;items[item,2]+=g;items[item,3]+=g and hit;items[item,4]+=(not g) and prior and hit;items[item,5]+=(not g) and (not prior) and hit;items[item,6]+=(not g) and prior;items[item,7]+=(not g) and (not prior)
         coverage[item]|=hit;routes+=st['routes'];region_events+=torch.stack([st[k] for k in ('requests','failures','grants','blackout','mem_reads')]);v=st['stats'].clone();v[10]=int(st["stats"][10]);stats+=v;win+=v;st=detach(st);correct+=hit;window+=1;loss_sum+=loss.item();grant_examples+=g;grant_hits+=g and hit
+        phase=(i-START)%PERIOD
+        if phase==0 or (phase>PERIOD-PREP and (phase-(PERIOD-PREP))%STRIDE==0):
+            records.append(collect(st,encode(n,div)))
+        if phase==0:
+            assert len(records)==SAMPLES
+            # Paired, frozen immediate comparison from this parent; no selection using evaluation.
+            probe=np.concatenate([d[k][:4 if a.quick else 128] for k in ('seen_pairs','unseen_divisors')])
+            old=evaluate(m,probe,-1.,False);b=blocks(records,a.kind,i)
+            before={k:getattr(m,k).detach().clone() for k in REG};oldmom={k:[v.clone() for v in mom[k]] for k in REG};oldk=m.k
+            def trial(kind,seed):
+                append(m,mom,blocks(records,kind,seed));result=evaluate(m,probe,-1.,False)
+                for k in before:setattr(m,k,nn.Parameter(before[k].clone()));mom[k]=[v.clone() for v in oldmom[k]]
+                m.k=oldk;return result
+            prepared=trial('prepared',i);null=[trial('shuffled',i+j) for j in range(3 if a.quick else 19)]
+            # Commit only the preassigned proposal; no held-out selection.
+            append(m,mom,b);own=prepared if a.kind=='prepared' else null[0]
+            other=null[0] if a.kind=='prepared' else prepared
+            rank_p=(1+sum(r['bce']<=prepared['bce'] for r in null))/(1+len(null))
+            for k in before:
+                dim=2 if k in ('W','b','R','rb') else 1;assert torch.equal(getattr(m,k).detach().narrow(dim,0,before[k].shape[dim]),before[k])
+            extensions.append(dict(step=i,ticks=i*105,kind=a.kind,modules=m.k,params=m.params(),parent=old,own=own,other=other,prepared=prepared,shuffled_null=null,rank_p_bce=rank_p,records_sha=hashlib.sha256(torch.stack(records).numpy().tobytes()).hexdigest()));records=[]
         if (i-START)%RESET==0:
             st,write_count,info=boundary(m,st,write_count,i);reset_count+=1;boundary_events.append(info);stats[9]=write_count;win[9]+=int(info['written'])
         if i%1000==0 or i==a.target:
-            metrics=dict(step=i,ticks=st['clock'],rate=a.rate,online=dict(exact=correct/window,bce=loss_sum/window,count=window,grant_examples=grant_examples,correct_grant=grant_hits,correct_no_grant=correct-grant_hits),coverage=dict(branch_unique=int(coverage.sum()),combined_unique=int((coverage|inherited).sum()),new_since_fork=int((coverage&~inherited).sum()),total=4096),window_stats=dict(zip(FIELDS,win.tolist())),stats=dict(zip(FIELDS,stats.tolist())),routes=routes.tolist(),state_l2=st['s'].norm().item(),regional_updates=cnt.tolist(),region_events=region_events.tolist(),reset_count=reset_count,write_count=write_count,boundary_events=boundary_events,archive=st['special_memory'][:write_count].tolist(),elapsed=round(time.monotonic()-start,2))
+            metrics=dict(step=i,ticks=st['clock'],rate=a.rate,kind=a.kind,modules=m.k,parameters=m.params(),extensions=extensions,preparation_records=len(records),online=dict(exact=correct/window,bce=loss_sum/window,count=window,grant_examples=grant_examples,correct_grant=grant_hits,correct_no_grant=correct-grant_hits),coverage=dict(branch_unique=int(coverage.sum()),combined_unique=int((coverage|inherited).sum()),new_since_fork=int((coverage&~inherited).sum()),total=4096),window_stats=dict(zip(FIELDS,win.tolist())),stats=dict(zip(FIELDS,stats.tolist())),routes=routes.tolist(),state_l2=st['s'].norm().item(),regional_updates=cnt.tolist(),region_events=region_events.tolist(),reset_count=reset_count,write_count=write_count,boundary_events=boundary_events,archive=st['special_memory'][:write_count].tolist(),elapsed=round(time.monotonic()-start,2))
             # Same four fixed held-out sets, all evaluated without label access.
             if i%5000==0 or i==a.target:metrics['oracle_off']={k:evaluate(m,d[k],-1.,False) for k in GROUPS}
             if i==a.target:
                 dprobe={**{k:d[k] for k in GROUPS},'train_probe':d['train'][:4 if a.quick else 256]}
                 metrics['interventions']={mode:{k:evaluate(m,pairs,rate,mem,sham,st['special_memory']) for k,pairs in dprobe.items()} for mode,rate,mem,sham in [('oracle_off',-1.,False,False),('archive_only',-1.,True,False),('oracle_on',.03,True,False),('no_memory',.03,False,False),('all_denied',0.,True,False),('wrong_answer',.03,True,True)]}
+            if i==a.target and m.k>7:
+                # Knock out the added modules, without changing old weights or using oracle/archives.
+                with torch.no_grad():
+                    vv=m.V.clone();cc=m.c.clone();m.V[:,7:].zero_();m.c[:,7:].zero_()
+                    metrics['extension_ablation']={k:evaluate(m,pairs,-1.,False) for k,pairs in dprobe.items()}
+                    m.V.copy_(vv);m.c.copy_(cc)
             metrics=json.loads(json.dumps(metrics)) # built-in scalars only, safe weights_only resume
-            q=dict(model=m.state_dict(),mom=mom,optimizer=opt.state_dict(),runtime=st,cnt=cnt,step=i,position=position,rate=a.rate,parent_sha=parent_sha,digest=digest(d_full),routes=routes,stats=stats,items=items,coverage=coverage,metrics=metrics,baseline=baseline,reset_count=reset_count,write_count=write_count,region_events=region_events,boundary_events=boundary_events)
+            q=dict(kind=a.kind,records=records,extensions=extensions,model=m.state_dict(),mom=mom,optimizer=opt.state_dict(),runtime=st,cnt=cnt,step=i,position=position,rate=a.rate,parent_sha=parent_sha,digest=digest(d_full),routes=routes,stats=stats,items=items,coverage=coverage,metrics=metrics,baseline=baseline,reset_count=reset_count,write_count=write_count,region_events=region_events,boundary_events=boundary_events)
             verify(q,src,d_full,a.rate,parent_sha);torch.save(q,out/'checkpoint.tmp');(out/'checkpoint.tmp').replace(cp)
             with lp.open('a') as f:f.write(json.dumps(metrics)+'\n')
             print(json.dumps(metrics),flush=True);(out/'summary.json').write_text(json.dumps(metrics,indent=2)+'\n');window=correct=grant_examples=grant_hits=0;loss_sum=0;win.zero_()
