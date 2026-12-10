@@ -1,0 +1,53 @@
+name: Final Qwen adaptive context wave
+on:
+  push:
+    branches: ['research/qwen-final-adaptive-context']
+    paths: ['.github/workflows/qwen-final-adaptive-context.yml']
+jobs:
+  experiment:
+    name: Final pass ${{ matrix.pass }}
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        pass: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3
+      - run: python -u experiments/qwen_final_adaptive_context.py --pass-id ${{ matrix.pass }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-final-pass-${{ matrix.pass }}
+          path: kv-final-*.json
+  compile-report:
+    name: Compile final research report
+    needs: experiment
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: qwen-final-pass-*
+          path: results
+      - run: python experiments/compile_qwen_final_report.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Qwen-Compact-State-Final-Report
+          path: report/
