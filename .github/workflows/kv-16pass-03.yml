@@ -1,0 +1,27 @@
+name: Qwen pass 03 - uniform-checkpoints
+on:
+  push:
+    branches: ['research/qwen-kv-reconstruction-16pass']
+    paths: ['.github/workflows/kv-16pass-03.yml']
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3
+      - run: python -u experiments/qwen_kv_reconstruction_16pass.py --pass-id 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kv-pass-03
+          path: kv-pass-03.json
