@@ -1,0 +1,36 @@
+name: Qwen state distinction
+on:
+  push:
+    branches: [research/qwen-state-distinction-20261210]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [0, 1, 2, 3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install 'transformers>=4.51,<5' accelerate
+          pip freeze > requirements-run.txt
+      - run: |
+          set -o pipefail
+          python -u experiments/qwen-developmental-degeneracy/state_distinction.py --seed ${{ matrix.seed }} | tee run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: distinction-${{ matrix.seed }}
+          path: |
+            results.json
+            splits.json
+            *.pt
+            run.log
+            requirements-run.txt
