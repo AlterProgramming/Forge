@@ -11,7 +11,7 @@ HEADER="<|im_start|>system\nRead the supplied documents and catalog. Select only
 END="<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
 POLICIES=["lexical_fixed","qwen_fixed","qwen_adaptive","oracle"]
 SCENARIOS=["direct","linked","revision","large_library_unknown"]
-SIZES=[1024,2048,2048,4000]
+SIZES=[4000,4000,4000,4000]
 LABEL_IDS={k:c.encode(k)[0] for k in LETTERS}
 assert all(len(c.encode(k))==1 for k in LETTERS)
 
@@ -40,6 +40,14 @@ def corpus(level):
             truth[x]=dict(old=old,color=new,keys=[x+"-old",x+"-new"])
             doc(x+"-old",f"Project {x} original register January",f"January original record: project {x} approved label color was {old}.")
             doc(x+"-new",f"Project {x} revised register June",f"June revised record supersedes the January record: project {x} now has approved label color {new}.")
+    # Every policy and scenario uses 25 independently archived 4K documents.
+    # Fill unused catalog slots with unrelated but plausibly titled records.
+    distractors=['Acacia','Bamboo','Cypress','Dogwood','Eucalyptus','Fig','Hickory','Ironwood','Kapok','Laurel','Magnolia','Nutmeg','Olive','Poplar','Redwood','Spruce','Willow']
+    for x in distractors:
+        if len(rows)>=25:break
+        color=rng.choice(COLORS)
+        doc('distractor-'+x,f'Project {x} approved color register',f'Verified record: project {x} has approved label color {color}.')
+    assert len(rows)==25
     rng.shuffle(rows)
     for i,d in enumerate(rows):d["index"]=i;d["letter"]=LETTERS[i]
     return rows,truth
