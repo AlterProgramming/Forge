@@ -49,7 +49,7 @@ def doc_ids(index,length,seed,header=False):
     filler=encode("\n".join(f"Entry X{index:04d}-{j:05d}: shelf {rng.randrange(1000,9999)}; units {rng.randrange(10,900)}; zone {rng.randrange(1,50)}; status {rng.choice(['checked','pending','ready','stored'])}." for j in range(length//12+100)))
     remain=length-len(head)-len(fact)-len(tail)
     assert remain>0 and len(filler)>=remain
-    at=int(remain*[.12,.49,.87][index%3])
+    at=int(remain*[.12,.49,.87][(index+seed)%3])
     ids=head+filler[:at]+fact+filler[at:remain]+tail
     assert len(ids)==length
     return ids,dict(doc=index,record=code,color=color,needle_position=len(head)+at)
@@ -274,7 +274,7 @@ def run(pid):
             elif mode=="correction":chosen=select([3,len(arcs)-1])
             else:chosen=select(ts)
             z,s=archive_query(chosen,qids,local=mode=="local")
-            item=dict(query_index=j,question=q,expected=expected,target_documents=ts,archive=s,answer=readout(z,expected))
+            item=dict(query_index=j,question=q,expected=expected,target_documents=ts,target_facts=[facts[i] for i in ts],archive=s,answer=readout(z,expected))
             if mode=="adaptive" and item["answer"]["choice_margin"]<1.5:
                 item["initial_selected_answer"]=item["answer"];item["initial_selected_stats"]=s
                 chosen=library;z,s=archive_query(chosen,qids)
