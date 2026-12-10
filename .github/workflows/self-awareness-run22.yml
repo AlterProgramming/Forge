@@ -1,0 +1,29 @@
+name: Qwen self awareness run 22
+on:
+  push:
+    branches:
+      - research/qwen-self-awareness-run22-22261226
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU inference and evaluation dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.1 scikit-learn
+      - name: Run Qwen causal recoverability study
+        run: python research/self_awareness/run22.py
+      - name: Preserve observations and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: self-awareness-run22
+          path: |
+            rows22.json
+            results22.json
+          if-no-files-found: warn
