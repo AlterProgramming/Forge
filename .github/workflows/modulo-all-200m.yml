@@ -1,0 +1,202 @@
+name: All seven modulo trajectories to 200M
+on:
+  push:
+    branches:
+      - 'research/modulo-all-200m'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modulo-all-200m
+  cancel-in-progress: false
+jobs:
+  original_1:
+    name: original phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'original'
+      source_ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0'
+      parent_run: '48364913663'
+      artifact_prefix: 'modulo-100000005-attempt-'
+      outdir: 'run'
+      mode: 'original'
+      rate: '0'
+      kind: 'none'
+      phase: 1
+  original_2:
+    name: original phase 2
+    needs: original_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'original'
+      source_ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-original-147000000-attempt-'
+      outdir: 'run'
+      mode: 'original'
+      rate: '0'
+      kind: 'none'
+      phase: 2
+  oracle_rare_1:
+    name: oracle_rare phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'oracle_rare'
+      source_ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d'
+      parent_run: '48455761814'
+      artifact_prefix: 'oracle13-rare-answer-100000005-attempt-'
+      outdir: 'oracle_run'
+      mode: 'oracle'
+      rate: '0.03'
+      kind: 'none'
+      phase: 1
+  oracle_rare_2:
+    name: oracle_rare phase 2
+    needs: oracle_rare_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'oracle_rare'
+      source_ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-oracle_rare-147000000-attempt-'
+      outdir: 'oracle_run'
+      mode: 'oracle'
+      rate: '0.03'
+      kind: 'none'
+      phase: 2
+  oracle_zero_1:
+    name: oracle_zero phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'oracle_zero'
+      source_ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d'
+      parent_run: '48455761814'
+      artifact_prefix: 'oracle13-matched-zero-100000005-attempt-'
+      outdir: 'oracle_run'
+      mode: 'oracle'
+      rate: '0'
+      kind: 'none'
+      phase: 1
+  oracle_zero_2:
+    name: oracle_zero phase 2
+    needs: oracle_zero_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'oracle_zero'
+      source_ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-oracle_zero-147000000-attempt-'
+      outdir: 'oracle_run'
+      mode: 'oracle'
+      rate: '0'
+      kind: 'none'
+      phase: 2
+  local_rare_1:
+    name: local_rare phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'local_rare'
+      source_ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26'
+      parent_run: '48457606625'
+      artifact_prefix: 'local-cost-rare-answer-100000005-attempt-'
+      outdir: 'oracle_run'
+      mode: 'local'
+      rate: '0.03'
+      kind: 'none'
+      phase: 1
+  local_rare_2:
+    name: local_rare phase 2
+    needs: local_rare_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'local_rare'
+      source_ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-local_rare-147000000-attempt-'
+      outdir: 'oracle_run'
+      mode: 'local'
+      rate: '0.03'
+      kind: 'none'
+      phase: 2
+  local_zero_1:
+    name: local_zero phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'local_zero'
+      source_ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26'
+      parent_run: '48457606625'
+      artifact_prefix: 'local-cost-matched-zero-100000005-attempt-'
+      outdir: 'oracle_run'
+      mode: 'local'
+      rate: '0'
+      kind: 'none'
+      phase: 1
+  local_zero_2:
+    name: local_zero phase 2
+    needs: local_zero_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'local_zero'
+      source_ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-local_zero-147000000-attempt-'
+      outdir: 'oracle_run'
+      mode: 'local'
+      rate: '0'
+      kind: 'none'
+      phase: 2
+  prepared_1:
+    name: prepared phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'prepared'
+      source_ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7'
+      parent_run: '48458787150'
+      artifact_prefix: 'extension-prepared-100000005-attempt-'
+      outdir: 'oracle_run'
+      mode: 'extension'
+      rate: '0.03'
+      kind: 'prepared'
+      phase: 1
+  prepared_2:
+    name: prepared phase 2
+    needs: prepared_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'prepared'
+      source_ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-prepared-147000000-attempt-'
+      outdir: 'oracle_run'
+      mode: 'extension'
+      rate: '0.03'
+      kind: 'prepared'
+      phase: 2
+  shuffled_1:
+    name: shuffled phase 1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'shuffled'
+      source_ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7'
+      parent_run: '48458787150'
+      artifact_prefix: 'extension-shuffled-100000005-attempt-'
+      outdir: 'oracle_run'
+      mode: 'extension'
+      rate: '0.03'
+      kind: 'shuffled'
+      phase: 1
+  shuffled_2:
+    name: shuffled phase 2
+    needs: shuffled_1
+    uses: ./.github/workflows/modulo-200m-worker.yml
+    with:
+      arm: 'shuffled'
+      source_ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7'
+      parent_run: 'self'
+      artifact_prefix: 'continue200-shuffled-147000000-attempt-'
+      outdir: 'oracle_run'
+      mode: 'extension'
+      rate: '0.03'
+      kind: 'shuffled'
+      phase: 2

@@ -1,0 +1,502 @@
+name: Modulo continuation worker
+on:
+  workflow_call:
+    inputs:
+      arm:
+        required: true
+        type: string
+      source_ref:
+        required: true
+        type: string
+      parent_run:
+        required: true
+        type: string
+      artifact_prefix:
+        required: true
+        type: string
+      outdir:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+      rate:
+        required: true
+        type: string
+      kind:
+        required: true
+        type: string
+      phase:
+        required: true
+        type: number
+permissions:
+  contents: read
+  actions: read
+jobs:
+  continue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      ARM: ${{ inputs.arm }}
+      MODE: ${{ inputs.mode }}
+      RATE: ${{ inputs.rate }}
+      KIND: ${{ inputs.kind }}
+      OUT: ${{ inputs.outdir }}
+      PHASE: ${{ inputs.phase }}
+      PARENT_RUN: ${{ inputs.parent_run }}
+      PREFIX: ${{ inputs.artifact_prefix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install original pinned dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Unpack exact seed and make only lifetime-validation changes
+        run: |
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          if [ "$MODE" = original ]; then
+            cp run_stage.py experiment/
+          else
+            cp oracle_kernel.py oracle_train.py oracle_retry.py experiment/
+            if [ "$MODE" = extension ]; then cp extension.py experiment/; fi
+          fi
+          cd experiment
+          python - <<'PY'
+          import pathlib, os
+          paths = ['org_advance.py'] + ([] if os.environ['MODE']=='original' else ['oracle_train.py'])
+          for name in paths:
+              p=pathlib.Path(name);s=p.read_text();assert s.count('TARGET=952381')==1
+              s=s.replace('TARGET=952381','TARGET=1904762')
+              if name=='oracle_train.py' and os.environ['MODE'] in ('local','extension'):
+                  old="q['write_count']<=q['reset_count']<=CAPACITY"
+                  assert s.count(old)==1
+                  s=s.replace(old,"0<=q['write_count']<=min(q['reset_count'],CAPACITY)")
+              p.write_text(s)
+          PY
+          if [ "$MODE" != original ]; then python org_advance.py --verify; fi
+      - name: Wait for the original trajectory's exact handoff checkpoint and verify artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="$PARENT_RUN"
+          if [ "$run" = self ]; then run="$GITHUB_RUN_ID"; fi
+          artifact=""
+          for n in $(seq 1 240); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" > handoff-list.json
+            artifact=$(jq -c --arg p "$PREFIX" '[.artifacts[] | select((.name|startswith($p)) and (.expired|not))] | sort_by(.name | split("-attempt-")[-1] | tonumber) | last // empty' handoff-list.json)
+            if [ -n "$artifact" ]; then break; fi
+            if [ "$PARENT_RUN" != self ]; then
+              status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.status')
+              if [ "$status" = completed ]; then echo "Parent completed without required artifact: $PREFIX"; exit 1; fi
+            fi
+            sleep 30
+          done
+          test -n "$artifact"
+          id=$(jq -r .id <<< "$artifact")
+          digest=$(jq -r .digest <<< "$artifact")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > handoff.zip
+          echo "${digest#sha256:}  handoff.zip" | sha256sum -c -
+          mkdir -p "experiment/$OUT"
+          python -m zipfile -e handoff.zip "experiment/$OUT"
+          echo "$artifact" > "experiment/$OUT/handoff_phase${PHASE}.json"
+          python - <<'PY'
+          import os, pathlib, torch, hashlib
+          p=pathlib.Path('experiment')/os.environ['OUT']/'checkpoint.pt'
+          q=torch.load(p,weights_only=True,map_location='cpu')
+          expected=952381 if os.environ['PHASE']=='1' else 1400000
+          assert q['step']==expected and q['runtime']['clock']==105*expected
+          if os.environ['MODE']!='original': assert q['rate']==float(os.environ['RATE'])
+          if os.environ['MODE']=='extension': assert q['kind']==os.environ['KIND']
+          print('Exact handoff verified',q['step'],q['runtime']['clock'],hashlib.sha256(p.read_bytes()).hexdigest())
+          PY
+      - name: Verify original baseline checkpoint after handoff
+        if: inputs.mode == 'original'
+        working-directory: experiment
+        run: python org_advance.py --verify
+      - name: Continue to 105000000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1000000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1000000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1000000
+          fi
+      - name: Preserve 105000000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-105000000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 110250000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1050000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1050000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1050000
+          fi
+      - name: Preserve 110250000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-110250000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 115500000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1100000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1100000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1100000
+          fi
+      - name: Preserve 115500000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-115500000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 120750000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1150000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1150000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1150000
+          fi
+      - name: Preserve 120750000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-120750000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 126000000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1200000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1200000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1200000
+          fi
+      - name: Preserve 126000000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-126000000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 131250000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1250000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1250000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1250000
+          fi
+      - name: Preserve 131250000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-131250000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 136500000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1300000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1300000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1300000
+          fi
+      - name: Preserve 136500000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-136500000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 141750000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1350000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1350000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1350000
+          fi
+      - name: Preserve 141750000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-141750000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 147000000 ticks
+        if: inputs.phase == 1
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1400000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1400000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1400000
+          fi
+      - name: Preserve 147000000 ticks
+        if: inputs.phase == 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-147000000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 152250000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1450000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1450000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1450000
+          fi
+      - name: Preserve 152250000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-152250000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 157500000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1500000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1500000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1500000
+          fi
+      - name: Preserve 157500000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-157500000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 162750000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1550000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1550000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1550000
+          fi
+      - name: Preserve 162750000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-162750000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 168000000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1600000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1600000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1600000
+          fi
+      - name: Preserve 168000000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-168000000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 173250000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1650000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1650000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1650000
+          fi
+      - name: Preserve 173250000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-173250000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 178500000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1700000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1700000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1700000
+          fi
+      - name: Preserve 178500000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-178500000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 183750000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1750000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1750000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1750000
+          fi
+      - name: Preserve 183750000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-183750000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 189000000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1800000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1800000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1800000
+          fi
+      - name: Preserve 189000000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-189000000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 194250000 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1850000
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1850000
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1850000
+          fi
+      - name: Preserve 194250000 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-194250000-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Continue to 200000010 ticks
+        if: inputs.phase == 2
+        working-directory: experiment
+        run: |
+          if [ "$MODE" = original ]; then
+            python -u run_stage.py --target 1904762
+          elif [ "$MODE" = extension ]; then
+            python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 1904762
+          else
+            python -u oracle_train.py --rate "$RATE" --target 1904762
+          fi
+      - name: Preserve 200000010 ticks
+        if: inputs.phase == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-200000010-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Terminal frozen audit
+        if: inputs.phase == 2 && inputs.mode != 'original'
+        working-directory: experiment
+        run: python -u oracle_retry.py --out "$OUT"
+      - name: Preserve terminal or recovery state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continue200-${{ inputs.arm }}-phase-${{ inputs.phase }}-recovery-attempt-${{ github.run_attempt }}
+          path: experiment/${{ inputs.outdir }}/
+          if-no-files-found: warn
+          retention-days: 30
