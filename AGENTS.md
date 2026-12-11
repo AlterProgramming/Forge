@@ -28,3 +28,7 @@ For any Qwen3-0.6B, agent-communication, LoRA training, or compositional inferen
 5. Record code branch, run ID, adapter SHA, verified metrics, and supersession after any new experiment.
 
 The newest verified source/weights and exact training/evaluation commands are in the linked runbook. Code is on research branches rather than on `main`; checkout the branch named in the runbook to execute it.
+
+## Working State Engine (WSE)
+
+For Qwen computational-state research, implement against the current **Working State Engine (WSE)**, not only the conventional KV cache baseline. Working State is information retained from earlier computation that can participate in later computation. Improve acquisition, organization, composition, transformation, persistence, reuse, scheduling, resource allocation and correctness independently. Compare against the previous WSE version and appropriate controls. Read [docs/WORKING_STATE_ENGINE.md](docs/WORKING_STATE_ENGINE.md) and the Command Center canonical decision `qwen.working-state-engine.v1`. Preserve historical source names and run IDs; use KV cache only for the conventional baseline or internal key/value operations. Do not mistake the WSE research implementation for deployed production capability.
