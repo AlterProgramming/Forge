@@ -1,0 +1,182 @@
+name: Seven modulo lifetimes - day continuation
+on:
+  push:
+    branches: ['research/modulo-day-seven']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modulo-day-seven
+  cancel-in-progress: false
+jobs:
+  continue:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        include:
+          - {arm: 'original', ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0', mode: 'original', rate: '0', kind: 'none', out: 'run', artifact: '16518358802', sha: 'a2323fb7a5ab63dde73e0f7cc937eae1f5c08d51f7ce5790ad2ba3bd69b938a5', ticks: '341145000'}
+          - {arm: 'oracle_rare', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16519253586', sha: '31c66d853dcbc44dd7ef3e5722783b88a9a891a0b3f203a81e571a3638e05558', ticks: '397320000'}
+          - {arm: 'oracle_zero', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16519178738', sha: 'd500f8d970dcab6e01d654e53f4952e0470cc4104e8878bd113edcbcfdd63acf', ticks: '357315000'}
+          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16517884422', sha: '4b075b658a4860ff9978c52c4773d72d0be652134aa21e654eda43e49bf57054', ticks: '407190000'}
+          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16518793573', sha: '70291d1d1fff19a1e521a3155bf4d5dd27766b9712b0a71fe15bae890022e950', ticks: '426300000'}
+          - {arm: 'prepared', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'prepared', out: 'oracle_run', artifact: '16519659833', sha: '13b9c761d63b103b78e502662328cd0576eef40a027caae3fd20ef8bf7a5cac7', ticks: '249060000'}
+          - {arm: 'shuffled', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'shuffled', out: 'oracle_run', artifact: '16519844273', sha: 'a6b6f9b4025d3a88829598c0fb83300fd0d216138e32e9668f2666cc3ef5c5bc', ticks: '252420000'}
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      ARM: ${{ matrix.arm }}
+      MODE: ${{ matrix.mode }}
+      RATE: ${{ matrix.rate }}
+      KIND: ${{ matrix.kind }}
+      OUT: ${{ matrix.out }}
+      PARENT_ID: ${{ matrix.artifact }}
+      PARENT_SHA: ${{ matrix.sha }}
+      PARENT_TICKS: ${{ matrix.ticks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install original dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Recover immutable source and handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          if [ "$MODE" = original ]; then
+            cp run_stage.py experiment/
+          else
+            cp oracle_kernel.py oracle_train.py oracle_retry.py experiment/
+            if [ "$MODE" = extension ]; then cp extension.py experiment/; fi
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PARENT_ID/zip" > handoff.zip
+          echo "$PARENT_SHA  handoff.zip" | sha256sum -c -
+          mkdir -p "experiment/$OUT"
+          python -m zipfile -e handoff.zip "experiment/$OUT"
+          cd experiment
+          python - <<'PY'
+          import pathlib, os, torch, hashlib, json
+          d=pathlib.Path(os.environ['OUT'])
+          q=torch.load(d/'checkpoint.pt',weights_only=True,map_location='cpu')
+          ticks=int(os.environ['PARENT_TICKS'])
+          assert q['runtime']['clock']==ticks==q['step']*105
+          if os.environ['MODE']!='original': assert q['rate']==float(os.environ['RATE'])
+          if os.environ['MODE']=='extension': assert q['kind']==os.environ['KIND']
+          (d/'night_handoff.json').write_text(json.dumps(dict(arm=os.environ['ARM'],artifact=int(os.environ['PARENT_ID']),archive_sha256=os.environ['PARENT_SHA'],checkpoint_sha256=hashlib.sha256((d/'checkpoint.pt').read_bytes()).hexdigest(),ticks=ticks)))
+          print('VERIFIED HANDOFF',ticks)
+          def replace_once(s,a,b):
+              assert s.count(a)==1, a
+              return s.replace(a,b)
+          def blob(p):
+              raw=p.read_bytes()
+              return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+          if os.environ['MODE']=='local':
+              k=pathlib.Path('oracle_kernel.py'); t=pathlib.Path('oracle_train.py')
+              assert blob(k)=='1fd140cc3fbe37dca38fda73077b75cb78064ebd'
+              assert blob(t)=='b04ae7669385cd863a056287e2e0a633a01f4b1c'
+              s=k.read_text()
+              s=replace_once(s,'k=V.shape[1];dw=np.zeros_like(W);db=', 'k=V.shape[1];WT=np.ascontiguousarray(W.transpose(0,2,1));dw=np.zeros_like(WT);db=')
+              s=replace_once(s,'dw[r,i,index]+=du*z[i];dz[i]+=du*W[r,i,index]','dw[r,index,i]+=du*z[i];dz[i]+=du*WT[r,index,i]')
+              s=replace_once(s,'return dw,db,dv,dc,dR,drb,dA,dab','return np.ascontiguousarray(dw.transpose(0,2,1)),db,dv,dc,dR,drb,dA,dab')
+              compile(s,str(k),'exec'); k.write_text(s)
+              s=t.read_text()
+              start=s.index('            for name in REG:\n                par=getattr(m,name);ma,sq=mom[name]\n')
+              end=s.index('            opt.step()',start)
+              old=s[start:end]
+              assert 'par[j].addcdiv_(ma[j],den,value=-.0003/(1-.9**t))' in old
+              new='''            for j in due.nonzero().flatten().tolist():
+                              t=int(cnt[j]); ps=[getattr(m,k)[j] for k in REG]
+                              ms=[mom[k][0][j] for k in REG]; ss=[mom[k][1][j] for k in REG]
+                              gs=[getattr(m,k).grad[j] for k in REG]
+                              torch._foreach_mul_(ms,.9);torch._foreach_add_(ms,gs,alpha=.1)
+                              torch._foreach_mul_(ss,.999);torch._foreach_addcmul_(ss,gs,gs,value=.001)
+                              den=torch._foreach_sqrt(ss);torch._foreach_div_(den,math.sqrt(1-.999**t));torch._foreach_add_(den,1e-8)
+                              torch._foreach_addcdiv_(ps,ms,den,value=-.0003/(1-.9**t))
+          '''
+              s=s[:start]+new+s[end:]
+              compile(s,str(t),'exec');t.write_text(s)
+              print('Local acceleration v1 applied to exact source')
+          paths=['org_advance.py']+([] if os.environ['MODE']=='original' else ['oracle_train.py'])
+          for name in paths:
+              p=pathlib.Path(name);s=p.read_text()
+              s=replace_once(s,'TARGET=952381','TARGET=9523810')
+              if name=='oracle_train.py' and os.environ['MODE'] in ('local','extension'):
+                  s=replace_once(s,"q['write_count']<=q['reset_count']<=CAPACITY","0<=q['write_count']<=min(q['reset_count'],CAPACITY)")
+              compile(s,name,'exec');p.write_text(s)
+          PY
+          if [ "$MODE" = original ]; then python org_advance.py --verify; fi
+          if [ "$MODE" != original ]; then
+            # Verify original inherited checkpoint and source-specific smoke tests.
+            python org_advance.py --verify
+            if [ "$MODE" = extension ]; then
+              python oracle_train.py --kind "$KIND" --rate "$RATE" --smoke
+            elif [ "$MODE" = local ]; then
+              python oracle_train.py --rate "$RATE" --smoke
+            fi
+          fi
+      - name: Execute for one hour with atomic checkpoint recovery
+        working-directory: experiment
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          set +e
+          if [ "$MODE" = original ]; then
+            timeout --kill-after=20s 3600s python -u run_stage.py --target 9523810
+          elif [ "$MODE" = extension ]; then
+            timeout --kill-after=20s 3600s python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 9523810
+          else
+            timeout --kill-after=20s 3600s python -u oracle_train.py --rate "$RATE" --target 9523810
+          fi
+          rc=$?
+          set -e
+          export TRAIN_RC="$rc" TRAIN_WALL="$(( $(date +%s) - start ))"
+          python - <<'PY'
+          import torch, pathlib, os, hashlib, json
+          p=pathlib.Path(os.environ['OUT']); cp=p/'checkpoint.pt'
+          q=torch.load(cp,weights_only=True,map_location='cpu')
+          clock=q['runtime']['clock']; parent=int(os.environ['PARENT_TICKS'])
+          assert clock==105*q['step'] and clock>parent
+          if os.environ['MODE']!='original': assert q['rate']==float(os.environ['RATE'])
+          if os.environ['MODE']=='extension': assert q['kind']==os.environ['KIND']
+          for dd in (q['model'],q['runtime']):
+              assert all(torch.isfinite(v).all() for v in dd.values() if torch.is_tensor(v) and v.is_floating_point())
+          log=p/'log.jsonl'
+          rows=[]
+          if log.exists():
+              for l in log.read_text().splitlines():
+                  try: r=json.loads(l)
+                  except json.JSONDecodeError: break
+                  if r['step']<=q['step']: rows.append(r)
+          if not rows or rows[-1]['step']<q['step']: rows.append(q['metrics'])
+          log.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+          (p/'checkpoint.tmp').unlink(missing_ok=True)
+          wall=int(os.environ['TRAIN_WALL']); rc=int(os.environ['TRAIN_RC'])
+          m=dict(arm=os.environ['ARM'],start_ticks=parent,end_ticks=clock,delta_ticks=clock-parent,wall_seconds=wall,ticks_per_second=(clock-parent)/max(1,wall),exit_code=rc,checkpoint_sha256=hashlib.sha256(cp.read_bytes()).hexdigest(),acceleration='v1' if os.environ['MODE']=='local' else 'unchanged',terminal_interventions='not run at time cutoff')
+          (p/'night_summary.json').write_text(json.dumps(m,indent=2))
+          print(json.dumps(m))
+          assert rc in (0,124,137), 'unexpected trainer exit'
+          PY
+      - name: Preserve latest verified checkpoint and history
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-day-${{ matrix.arm }}-attempt-${{ github.run_attempt }}
+          path: experiment/${{ matrix.out }}/
+          if-no-files-found: error
+          retention-days: 30
