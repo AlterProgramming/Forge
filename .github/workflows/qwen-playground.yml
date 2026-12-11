@@ -1,0 +1,36 @@
+name: Qwen Playground end to end
+on:
+  push:
+    branches: ['projects/qwen-playground']
+    paths: ['.github/workflows/qwen-playground.yml','apps/qwen_playground.py','apps/qwen_playground.html','apps/test_qwen_playground.py']
+jobs:
+  playable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3 playwright==1.51.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m py_compile apps/qwen_playground.py apps/test_qwen_playground.py
+      - run: python -u apps/test_qwen_playground.py
+      - name: Package standalone source and recorded playthroughs
+        if: always()
+        run: |
+          mkdir -p playground-release/apps playground-release/experiments
+          cp apps/qwen_playground.py apps/qwen_playground.html apps/test_qwen_playground.py apps/README.md playground-release/apps/
+          cp experiments/qwen_kv_context_runtime_16.py experiments/qwen_kv_computation_wave2.py experiments/qwen_kv_reconstruction_16pass.py experiments/qwen_kv_recompute_exact_20261209.py experiments/qwen_kv_compaction_20261209.py playground-release/experiments/
+          if [ -d playground-demo ]; then cp -r playground-demo playground-release/; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Qwen-Playground
+          path: playground-release/
