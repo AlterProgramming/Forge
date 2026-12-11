@@ -1,0 +1,63 @@
+name: WSE composition stability continuation
+on:
+  push:
+    branches: [research/wse-composition-stability-20261211]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seed: 0
+            artifact: 16481631057
+            sha: dcc86d0fcef72a93ec04320de598c7cac30529cc36ffd3cdfa014bee07ee33ce
+          - seed: 1
+            artifact: 16482176507
+            sha: 42193fea5fc3b6ac9d6c66d91ea2f2013f65a04b82e207b774ad5be7165a4852
+          - seed: 2
+            artifact: 16479908592
+            sha: b5ceda952d115ffe67917f99c4b6ae7e7015159ed6222ef72e0bdee56a3792d2
+          - seed: 3
+            artifact: 16479565477
+            sha: 6d6c94f1fc47cecccb992f0a6a073401c844077f0b637b3abbe820dc4ecc4bf3
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Recover exact prior acquired operator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/${{ matrix.artifact }}/zip > previous.zip
+          echo "${{ matrix.sha }}  previous.zip" | sha256sum -c -
+          mkdir previous
+          unzip -j previous.zip acquired_A.pt requirements-run.txt -d previous
+      - name: Install prior CPU dependencies
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install 'transformers>=4.51,<5' accelerate safetensors huggingface_hub
+          pip freeze > requirements-run.txt
+      - name: Continue WSE and measure compositional stability
+        run: |
+          set -o pipefail
+          python -u experiments/qwen-developmental-degeneracy/wse_composition_stability.py --seed ${{ matrix.seed }} --a-steps 200 2>&1 | tee run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wse-composition-${{ matrix.seed }}
+          path: |
+            composition_results.json
+            composition_splits.json
+            composition_*.pt
+            run.log
+            requirements-run.txt
