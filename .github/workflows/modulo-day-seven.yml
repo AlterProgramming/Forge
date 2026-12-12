@@ -13,19 +13,19 @@ jobs:
   continue:
     name: ${{ matrix.arm }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 340
     strategy:
       fail-fast: false
       max-parallel: 7
       matrix:
         include:
-          - {arm: 'original', ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0', mode: 'original', rate: '0', kind: 'none', out: 'run', artifact: '16518358802', sha: 'a2323fb7a5ab63dde73e0f7cc937eae1f5c08d51f7ce5790ad2ba3bd69b938a5', ticks: '341145000'}
-          - {arm: 'oracle_rare', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16519253586', sha: '31c66d853dcbc44dd7ef3e5722783b88a9a891a0b3f203a81e571a3638e05558', ticks: '397320000'}
-          - {arm: 'oracle_zero', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16519178738', sha: 'd500f8d970dcab6e01d654e53f4952e0470cc4104e8878bd113edcbcfdd63acf', ticks: '357315000'}
-          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16517884422', sha: '4b075b658a4860ff9978c52c4773d72d0be652134aa21e654eda43e49bf57054', ticks: '407190000'}
-          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16518793573', sha: '70291d1d1fff19a1e521a3155bf4d5dd27766b9712b0a71fe15bae890022e950', ticks: '426300000'}
-          - {arm: 'prepared', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'prepared', out: 'oracle_run', artifact: '16519659833', sha: '13b9c761d63b103b78e502662328cd0576eef40a027caae3fd20ef8bf7a5cac7', ticks: '249060000'}
-          - {arm: 'shuffled', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'shuffled', out: 'oracle_run', artifact: '16519844273', sha: 'a6b6f9b4025d3a88829598c0fb83300fd0d216138e32e9668f2666cc3ef5c5bc', ticks: '252420000'}
+          - {arm: 'original', ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0', mode: 'original', rate: '0', kind: 'none', out: 'run', artifact: '16524142495', sha: '94e4323dabb298c34dd07006748ac8bff0482a095a22145d4679d5f56ccd5c7c', ticks: '364980000'}
+          - {arm: 'oracle_rare', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16523253888', sha: 'fbf97e090383a9578e80e381b1577f9b4b47f41e2f8f3cf9f0375514292df06d', ticks: '421995000'}
+          - {arm: 'oracle_zero', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16523178490', sha: 'd404a315ba68208178359a0c3501f1df9e302d6bbd6f523126e5c4bcd586e9d3', ticks: '390390000'}
+          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16523163540', sha: '369002fbcabfd48dfd55c5505ecfbefd9ef15cc7a09a0755b57f4a062007e9f0', ticks: '444150000'}
+          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16522559795', sha: 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8', ticks: '463365000'}
+          - {arm: 'prepared', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'prepared', out: 'oracle_run', artifact: '16523508865', sha: '1fa5ea55e78c6f2255d859a49455713f15484ce4cbc308ea79830db0611ad09d', ticks: '258720000'}
+          - {arm: 'shuffled', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'shuffled', out: 'oracle_run', artifact: '16522943793', sha: '127859883ea3ab49108e5537b21563cb1261fc5b39504897a13b561f280e898a', ticks: '260085000'}
     env:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -130,18 +130,18 @@ jobs:
               python oracle_train.py --rate "$RATE" --smoke
             fi
           fi
-      - name: Execute for one hour with atomic checkpoint recovery
+      - name: Execute for five hours with atomic checkpoint recovery
         working-directory: experiment
         run: |
           set -euo pipefail
           start=$(date +%s)
           set +e
           if [ "$MODE" = original ]; then
-            timeout --kill-after=20s 3600s python -u run_stage.py --target 9523810
+            timeout --kill-after=20s 18000s python -u run_stage.py --target 9523810
           elif [ "$MODE" = extension ]; then
-            timeout --kill-after=20s 3600s python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 9523810
+            timeout --kill-after=20s 18000s python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 9523810
           else
-            timeout --kill-after=20s 3600s python -u oracle_train.py --rate "$RATE" --target 9523810
+            timeout --kill-after=20s 18000s python -u oracle_train.py --rate "$RATE" --target 9523810
           fi
           rc=$?
           set -e
