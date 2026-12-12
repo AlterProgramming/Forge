@@ -1,0 +1,81 @@
+name: Native v2 exact hosted accelerator gate
+on:
+  push:
+    branches: ['research/modulo-v2-host-validation']
+    paths: ['.github/workflows/modulo-native-v2-exact.yml', 'research/modulo/native_v2_actual_gate.py']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modulo-native-v2-exact
+  cancel-in-progress: false
+jobs:
+  scratch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arm: local_zero, rate: '0', artifact: '16608408013', sha: '66f1e75728af70358e24a875116f93cf6012c24585c87c4dd1b7c646c3e6fc93', ticks: '651000000'}
+          - {arm: local_rare, rate: '0.03', artifact: '16608588804', sha: '517cf4a22c1c09571376a40b771af952aac146974918665e90369f5dd439a86c', ticks: '632730000'}
+    name: ${{ matrix.arm }}
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      RATE: ${{ matrix.rate }}
+      PARENT_ID: ${{ matrix.artifact }}
+      PARENT_SHA: ${{ matrix.sha }}
+      PARENT_TICKS: ${{ matrix.ticks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install production dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Recover immutable source and verified scratch parent
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py oracle_retry.py experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PARENT_ID/zip" > handoff.zip
+          echo "$PARENT_SHA  handoff.zip" | sha256sum -c -
+          mkdir -p experiment/oracle_run
+          python -m zipfile -e handoff.zip experiment/oracle_run
+      - name: Run original, v1 and native v2 across genuine reset
+        run: |
+          set -euo pipefail
+          export GATE_ROOT="$GITHUB_WORKSPACE/source/experiment"
+          python -u gate/research/modulo/native_v2_actual_gate.py
+      - name: Preserve source, per-update traces and benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-v2-exact-${{ matrix.arm }}
+          path: |
+            gate/research/modulo/native_v2_actual_gate.py
+            gate/research/modulo/gate_report/summary.json
+            gate/research/modulo/gate_report/*/trace.jsonl
+            gate/research/modulo/gate_report/*/oracle_kernel.py
+            gate/research/modulo/gate_report/*/oracle_train.py
+            gate/research/modulo/gate_report/*/native_*.cpp
+          if-no-files-found: error
+          retention-days: 30
