@@ -1,0 +1,229 @@
+name: Modulo v2 exact hosted scratch validation
+on:
+  push:
+    branches: ['research/modulo-v2-host-validation']
+    paths: ['.github/workflows/modulo-v2-host-validation.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modulo-v2-host-validation
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {rate: '0', ticks: '651000000', artifact: '16608408013', sha: '66f1e75728af70358e24a875116f93cf6012c24585c87c4dd1b7c646c3e6fc93'}
+          - {rate: '0.03', ticks: '632730000', artifact: '16608588804', sha: '517cf4a22c1c09571376a40b771af952aac146974918665e90369f5dd439a86c'}
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      RATE: ${{ matrix.rate }}
+      TICKS: ${{ matrix.ticks }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Verify source and frozen scratch inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py oracle_retry.py experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > parent.zip
+          echo "$SHA  parent.zip" | sha256sum -c -
+          unzip -p parent.zip checkpoint.pt > experiment/parent_checkpoint.pt
+          unzip -p parent.zip night_summary.json > experiment/parent_summary.json
+          cd experiment
+          sed -i 's/TARGET=952381/TARGET=9523810/' org_advance.py
+      - name: Compile and execute actual trainer scratch replay
+        working-directory: experiment
+        run: |
+          set -euo pipefail
+          cat > native_v2.cpp <<'CPP'
+          #include <cmath>
+          #include <cstring>
+          constexpr int K=7,H=224,I=26;
+          extern "C" void paired(const float* __restrict z,const float* __restrict last,const float* __restrict w,const float* __restrict b,const float* __restrict v,const float* __restrict c,const float* __restrict r,const float* __restrict rb,float g,int haslast,float* __restrict u,float* __restrict q,float* __restrict d,float* __restrict live,float* __restrict effect){
+           alignas(64) float a[H],ao[H],rr[K-1],ro[K-1];std::memcpy(a,b,sizeof(a));std::memcpy(rr,rb,sizeof(rr));
+           for(int i=0;i<14;++i){for(int j=0;j<H;++j)a[j]+=z[i]*w[i*H+j];for(int j=0;j<K-1;++j)rr[j]+=z[i]*r[i*(K-1)+j];}
+           bool same=haslast;for(int i=14;i<I;++i)if(z[i]!=last[i-14])same=false;bool both=haslast&&!same;
+           if(both){std::memcpy(ao,a,sizeof(a));std::memcpy(ro,rr,sizeof(rr));}
+           for(int i=14;i<I;++i){for(int j=0;j<H;++j)a[j]+=z[i]*w[i*H+j];for(int j=0;j<K-1;++j)rr[j]+=z[i]*r[i*(K-1)+j];if(both){for(int j=0;j<H;++j)ao[j]+=last[i-14]*w[i*H+j];for(int j=0;j<K-1;++j)ro[j]+=last[i-14]*r[i*(K-1)+j];}}
+           for(int j=0;j<H;++j)u[j]=std::tanh(a[j]);for(int j=0;j<K-1;++j)q[j]=1.0f/(1.0f+std::exp(-rr[j]));
+           std::memcpy(d,c,K*4*sizeof(float));for(int aidx=0;aidx<4;++aidx)live[aidx]=0;
+           for(int m=0;m<K;++m){for(int j=0;j<32;++j)for(int aidx=0;aidx<4;++aidx)d[m*4+aidx]+=u[m*32+j]*v[(m*32+j)*4+aidx];for(int aidx=0;aidx<4;++aidx)live[aidx]+=d[m*4+aidx]*(m==0?1.0f:q[m-1]);}
+           for(int aidx=0;aidx<4;++aidx){live[aidx]*=g;effect[aidx]=0;}
+           if(both){float old[4]={0,0,0,0},dd[K*4];std::memcpy(dd,c,sizeof(dd));for(int j=0;j<H;++j)ao[j]=std::tanh(ao[j]);for(int j=0;j<K-1;++j)ro[j]=1.0f/(1.0f+std::exp(-ro[j]));for(int m=0;m<K;++m){for(int j=0;j<32;++j)for(int aidx=0;aidx<4;++aidx)dd[m*4+aidx]+=ao[m*32+j]*v[(m*32+j)*4+aidx];for(int aidx=0;aidx<4;++aidx)old[aidx]+=dd[m*4+aidx]*(m==0?1.0f:ro[m-1]);}for(int aidx=0;aidx<4;++aidx)effect[aidx]=live[aidx]-old[aidx]*g;}
+          }
+          extern "C" void gradcore(const float* __restrict grad,float gate,const float* __restrict z,const float* __restrict u,const float* __restrict q,const float* __restrict d,const float* __restrict W,const float* __restrict V,const float* __restrict R,float* __restrict dw,float* __restrict db,float* __restrict dv,float* __restrict dc,float* __restrict dr,float* __restrict drb,float* __restrict dz){
+           float vg[4];for(int a=0;a<4;++a)vg[a]=grad[a]*gate;
+           for(int m=0;m<K;++m){float g=(m==0?1.0f:q[m-1]),dq=0.0f;for(int a=0;a<4;++a){dq+=vg[a]*d[m*4+a];dc[m*4+a]+=vg[a]*g;}
+           if(m>0){float v=dq*g*(1.0f-g);drb[m-1]+=v;for(int i=0;i<I;++i){dr[i*6+m-1]+=v*z[i];dz[i]+=v*R[i*6+m-1];}}
+           float vgg[4];for(int a=0;a<4;++a)vgg[a]=vg[a]*g;
+           for(int j=0;j<32;++j){int idx=m*32+j;float du=0.0f;for(int a=0;a<4;++a){float v=vgg[a];dv[idx*4+a]+=v*u[idx];du+=v*V[idx*4+a];}du*=1.0f-u[idx]*u[idx];db[idx]+=du;
+           for(int i=0;i<I;++i){dw[idx*I+i]+=du*z[i];dz[i]+=du*W[idx*I+i];}}}
+          }
+          CPP
+          cat > validate_v2.py <<'PY'
+          import pathlib, hashlib, json, os, sys, time, statistics, shutil, math
+          import torch, numpy as np
+          P=pathlib.Path.cwd()
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b)
+          def blob(s):
+              b=s.encode();return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\0'+b).hexdigest()
+          kernel=(P/'oracle_kernel.py').read_text()
+          trainer=(P/'oracle_train.py').read_text()
+          assert blob(kernel)=='1fd140cc3fbe37dca38fda73077b75cb78064ebd'
+          assert blob(trainer)=='b04ae7669385cd863a056287e2e0a633a01f4b1c'
+          forward=kernel[:kernel.index('@njit(cache=True)\ndef backward')].replace('import torch\n','').replace('from train import Network, REG\n','')
+          forward=once(forward,'@njit(cache=True)\ndef forward(','''import ctypes,pathlib
+          lib=ctypes.CDLL(str(pathlib.Path(__file__).parent/'native_v2.so'))
+          paired=lib.paired
+          paired.argtypes=[ctypes.c_void_p]*8+[ctypes.c_float,ctypes.c_int]+[ctypes.c_void_p]*5
+          paired.restype=None
+          @njit(cache=False)
+          def forward_native(''')
+          forward=once(forward,'k=V.shape[1]; S=','k=V.shape[1]; assert k==7 and W.shape[2]==224; S=')
+          a=forward.index('            gate=gates[(clock+t)%105,r,0,0];live,u,q,d=contribution')
+          b=forward.index('            net[r]=',a)
+          forward=forward[:a]+'''            gate=gates[(clock+t)%105,r,0,0];live=np.empty(4,np.float32);effect=np.empty(4,np.float32)
+                      paired(z.ctypes,last[r].ctypes,W[r].ctypes,b[r,0].ctypes,V[r].ctypes,c[r].ctypes,R[r].ctypes,rb[r,0].ctypes,gate,int(haslast),U[t,r].ctypes,Q[t,r].ctypes,Y[t,r].ctypes,live.ctypes,effect.ctypes)
+                      sn[r]=f(.99)*s[r]+live
+          '''+forward[b:]
+          back=kernel[kernel.index('@njit(cache=True)\ndef backward'):kernel.index('\ndef arr(t)')]
+          transpose=once(back,'def backward(','def backward_transpose(')
+          transpose=once(transpose,'k=V.shape[1];dw=np.zeros_like(W);db=','k=V.shape[1];WT=np.ascontiguousarray(W.transpose(0,2,1));dw=np.zeros_like(WT);db=')
+          transpose=once(transpose,'dw[r,i,index]+=du*z[i];dz[i]+=du*W[r,i,index]','dw[r,index,i]+=du*z[i];dz[i]+=du*WT[r,index,i]')
+          transpose=once(transpose,'return dw,db,dv,dc,dR,drb,dA,dab','return np.ascontiguousarray(dw.transpose(0,2,1)),db,dv,dc,dR,drb,dA,dab')
+          native=once(transpose,'@njit(cache=True)\ndef backward_transpose(','@njit(cache=False)\ndef backward_native(')
+          native=once(native,'k=V.shape[1];WT=','k=V.shape[1];assert k==7 and W.shape[2]==224;WT=')
+          a=native.index('            for m in range(k):')
+          b=native.index('            if t>0:adj[t+32,r]+=dz[10:14]',a)
+          native=native[:a]+'''            gradcore(grad.ctypes,gate,z.ctypes,u.ctypes,q.ctypes,d.ctypes,WT[r].ctypes,V[r].ctypes,R[r].ctypes,dw[r].ctypes,db[r].ctypes,dv[r].ctypes,dc[r].ctypes,dR[r].ctypes,drb[r].ctypes,dz.ctypes)
+          '''+native[b:]
+          (P/'candidate_kernels.py').write_text(forward+'\ngradcore=lib.gradcore\ngradcore.argtypes=[ctypes.c_void_p,ctypes.c_float]+[ctypes.c_void_p]*14\ngradcore.restype=None\n'+transpose+'\n'+native)
+          import oracle_kernel as k
+          import candidate_kernels as candidate
+          original=(k.forward,k.backward)
+          trainer=once(trainer,'TARGET=952381;','TARGET=9523810;')
+          trainer=once(trainer,"q['write_count']<=q['reset_count']<=CAPACITY","0<=q['write_count']<=min(q['reset_count'],CAPACITY)")
+          trainer=once(trainer,'loss.backward();adv=','loss.backward();raw_grad=grad_digest(m) if capture(i) else None;adv=')
+          trainer=once(trainer,'        if i%1000==0 or i==a.target:',"""        if capture(i):
+                      trace(i,raw_grad,z,loss,m,mom,opt,st,cnt,baseline,position,routes,stats,items,coverage,region_events,boundary_events,reset_count,write_count,win,correct,window,loss_sum,grant_examples,grant_hits)
+                  if False:""")
+          # Preserve normal metrics-window counter resets without expensive reporting/checkpointing.
+          trainer=once(trainer,"        if False:","""        if i%1000==0 or i==a.target:
+                      correct=window=loss_sum=grant_examples=grant_hits=0;win.zero_()
+                  if False:""")
+          # Avoid scratch-only terminal writes; no training checkpoint is published.
+          a=trainer.index("    np.save(out/'item_history.npy'")
+          b=trainer.index("\nif __name__",a)
+          trainer=trainer[:a]+trainer[b:]
+          scalar=trainer
+          a=trainer.index('            for name in REG:\n                par=getattr(m,name);ma,sq=mom[name]\n')
+          b=trainer.index('            opt.step()',a)
+          grouped=trainer[:a]+'''            for j in due.nonzero().flatten().tolist():
+                          t=int(cnt[j]); ps=[getattr(m,n)[j] for n in REG]
+                          ms=[mom[n][0][j] for n in REG]; ss=[mom[n][1][j] for n in REG]
+                          gs=[getattr(m,n).grad[j] for n in REG]
+                          torch._foreach_mul_(ms,.9);torch._foreach_add_(ms,gs,alpha=.1)
+                          torch._foreach_mul_(ss,.999);torch._foreach_addcmul_(ss,gs,gs,value=.001)
+                          den=torch._foreach_sqrt(ss);torch._foreach_div_(den,math.sqrt(1-.999**t));torch._foreach_add_(den,1e-8)
+                          torch._foreach_addcdiv_(ps,ms,den,value=-.0003/(1-.9**t))
+          '''+trainer[b:]
+          (P/'scratch_scalar.py').write_text(scalar)
+          (P/'scratch_grouped.py').write_text(grouped)
+          def hashval(x):
+              h=hashlib.sha256()
+              def feed(x):
+                  if torch.is_tensor(x):
+                      a=x.detach().cpu().contiguous().numpy();h.update(str((a.shape,a.dtype)).encode());h.update(a.tobytes())
+                  elif isinstance(x,dict):
+                      for key in sorted(x,key=str):feed(key);feed(x[key])
+                  elif isinstance(x,(tuple,list)):
+                      h.update(str(len(x)).encode())
+                      for y in x:feed(y)
+                  else:h.update(repr(x).encode()+b'\0')
+              feed(x);return h.hexdigest()
+          def grad_digest(m):return hashval({n:p.grad for n,p in m.named_parameters()})
+          q=torch.load(P/'parent_checkpoint.pt',weights_only=True,map_location='cpu')
+          start=q['step'];rate=float(os.environ['RATE']);assert q['rate']==rate and q['runtime']['clock']==start*105==int(os.environ['TICKS'])
+          assert q['model']['V'].shape[1]==7
+          summary=json.loads((P/'parent_summary.json').read_text())
+          assert hashlib.sha256((P/'parent_checkpoint.pt').read_bytes()).hexdigest()==summary['checkpoint_sha256']
+          reset=12288-((start-567000)%12288)
+          def execute(engine,steps,last_capture=0):
+              folder=P/'scratch_run';folder.mkdir(exist_ok=True);shutil.copyfile(P/'parent_checkpoint.pt',folder/'checkpoint.pt');(folder/'log.jsonl').unlink(missing_ok=True)
+              k.forward,k.backward=[original,(original[0],candidate.backward_transpose),(candidate.forward_native,candidate.backward_native)][engine]
+              rows=[]
+              def capture(i):return last_capture>0 and i>start+steps-last_capture
+              def trace(i,raw,z,loss,m,mom,opt,st,*rest):
+                  rows.append(dict(step=i,clock=st['clock'],raw_grad=raw,logits=hashval(z),loss=hashval(loss),grad=grad_digest(m),weights=hashval(m.state_dict()),moments=hashval(mom),optimizer=hashval(opt.state_dict()),runtime=hashval(st),counters=hashval(rest),rng=hashval(torch.get_rng_state()),reset_count=rest[9]))
+              env=dict(__name__='scratch',__file__=str(P/'oracle_train.py'),capture=capture,trace=trace,grad_digest=grad_digest)
+              exec(compile([scalar,grouped,grouped][engine],str(P/'oracle_train.py'),'exec'),env)
+              sys.argv=['scratch','--rate',str(rate),'--out','scratch_run','--target',str(start+steps)]
+              t=time.perf_counter();env['main']();elapsed=time.perf_counter()-t
+              print('REPLAY',engine,steps,elapsed,len(rows),flush=True)
+              return rows,elapsed
+          out={'rate':rate,'start_ticks':start*105,'reset_distance_updates':reset,'checks':{},'timings':{}}
+          def save(): (P/'result.json').write_text(json.dumps(out,indent=2))
+          for name,steps in [('latest',128),('reset',reset+64)]:
+              base,_=execute(0,steps,128)
+              assert len(base)==128
+              if name=='reset':assert any((r['step']-567000)%12288==0 for r in base)
+              for e in (1,2):
+                  trial,_=execute(e,steps,128)
+                  for x,y in zip(base,trial):
+                      if x!=y:
+                          out['failure']={'case':name,'engine':e,'step':x['step'],'fields':[key for key in x if x[key]!=y[key]]};save();raise AssertionError(out['failure'])
+                  assert len(trial)==128
+              out['checks'][name]={'exact':True,'updates':128,'first':base[0]['step'],'last':base[-1]['step'],'reset_steps':[r['step'] for r in base if (r['step']-567000)%12288==0]}
+              (P/f'trace_{name}.json').write_text(json.dumps(base))
+              save()
+          for order in [(0,1,2),(2,0,1),(1,2,0)]:
+              for e in order:
+                  _,dt=execute(e,512)
+                  out['timings'].setdefault(str(e),[]).append(dt)
+                  save()
+          speeds={e:512*105/statistics.median(ts) for e,ts in out['timings'].items()}
+          out['ticks_per_second']=speeds;out['v2_vs_v1']=speeds['2']/speeds['1'];out['v2_vs_original']=speeds['2']/speeds['0'];out['retain']=out['v2_vs_v1']>1;save()
+          print(json.dumps(out),flush=True)
+          PY
+          g++ -O3 -march=native -ffp-contract=off -fno-fast-math -shared -fPIC native_v2.cpp -o native_v2.so
+          python -u validate_v2.py 2>&1 | tee validation.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-host-scratch-${{ matrix.rate }}-attempt-${{ github.run_attempt }}
+          path: |
+            experiment/native_v2.cpp
+            experiment/validate_v2.py
+            experiment/candidate_kernels.py
+            experiment/scratch_scalar.py
+            experiment/scratch_grouped.py
+            experiment/result.json
+            experiment/trace_*.json
+            experiment/validation.log
+          if-no-files-found: error
