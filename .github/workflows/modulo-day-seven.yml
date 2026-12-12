@@ -19,13 +19,13 @@ jobs:
       max-parallel: 7
       matrix:
         include:
-          - {arm: 'original', ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0', mode: 'original', rate: '0', kind: 'none', out: 'run', artifact: '16524142495', sha: '94e4323dabb298c34dd07006748ac8bff0482a095a22145d4679d5f56ccd5c7c', ticks: '364980000'}
-          - {arm: 'oracle_rare', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16523253888', sha: 'fbf97e090383a9578e80e381b1577f9b4b47f41e2f8f3cf9f0375514292df06d', ticks: '421995000'}
-          - {arm: 'oracle_zero', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16523178490', sha: 'd404a315ba68208178359a0c3501f1df9e302d6bbd6f523126e5c4bcd586e9d3', ticks: '390390000'}
-          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16523163540', sha: '369002fbcabfd48dfd55c5505ecfbefd9ef15cc7a09a0755b57f4a062007e9f0', ticks: '444150000'}
-          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16522559795', sha: 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8', ticks: '463365000'}
-          - {arm: 'prepared', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'prepared', out: 'oracle_run', artifact: '16523508865', sha: '1fa5ea55e78c6f2255d859a49455713f15484ce4cbc308ea79830db0611ad09d', ticks: '258720000'}
-          - {arm: 'shuffled', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'shuffled', out: 'oracle_run', artifact: '16522943793', sha: '127859883ea3ab49108e5537b21563cb1261fc5b39504897a13b561f280e898a', ticks: '260085000'}
+          - {arm: 'original', ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0', mode: 'original', rate: '0', kind: 'none', out: 'run', artifact: '16608013984', sha: 'f63cb91cafc38466e32181d1077394b0b1a0b8e5c8509df42e70e84451d2e28c', ticks: '449085000'}
+          - {arm: 'oracle_rare', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16608748285', sha: 'f4b19d0f772ad359450394b2fa5c9682b9b4be5c711d205b50708b88d978de18', ticks: '550095000'}
+          - {arm: 'oracle_zero', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16608573734', sha: '8a10b9a3b2d1d867d65b0a68729bada6bd6a7ff6f8e5baa443c0bdfbe7c3f74d', ticks: '517755000'}
+          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16608588804', sha: '517cf4a22c1c09571376a40b771af952aac146974918665e90369f5dd439a86c', ticks: '632730000'}
+          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16608408013', sha: '66f1e75728af70358e24a875116f93cf6012c24585c87c4dd1b7c646c3e6fc93', ticks: '651000000'}
+          - {arm: 'prepared', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'prepared', out: 'oracle_run', artifact: '16608048731', sha: '7553bcd00075471f5f92cbbad7ecf85ddd88dc23bf1273ec6bacda48b68acb95', ticks: '311535000'}
+          - {arm: 'shuffled', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'shuffled', out: 'oracle_run', artifact: '16608976584', sha: '39c7b598a006368af975a7befd2d8c319faba2232f885addad71ea40c7bb8566', ticks: '304185000'}
     env:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
