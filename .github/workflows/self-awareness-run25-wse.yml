@@ -1,0 +1,34 @@
+name: Qwen self awareness run 25 WSE
+on:
+  push:
+    branches: ['research/qwen-self-awareness-run25-wse-20261211']
+    paths: ['.github/workflows/self-awareness-run25-wse.yml']
+jobs:
+  study:
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [81, 82, 83]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3
+      - run: python -m py_compile experiments/qwen_self_awareness_run25_wse.py
+      - run: python -u experiments/qwen_self_awareness_run25_wse.py --seed ${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-awareness-run25-${{ matrix.seed }}
+          path: |
+            run25-*.json
+            experiments/qwen_self_awareness_run25_wse.py
