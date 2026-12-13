@@ -1,0 +1,93 @@
+name: Forge production model acceptance
+on:
+  push:
+    branches: [research/forge-production-model-20261213]
+    paths: ['production/**', '.github/workflows/forge-production-model.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: qwen25-05b
+            repo: Qwen/Qwen2.5-0.5B-Instruct-GGUF
+            file: qwen2.5-0.5b-instruct-q4_k_m.gguf
+          - name: qwen3-8b
+            repo: Qwen/Qwen3-8B-GGUF
+            file: Qwen3-8B-Q4_K_M.gguf
+          - name: qwen35-9b
+            repo: bartowski/Qwen_Qwen3.5-9B-GGUF
+            file: Qwen_Qwen3.5-9B-Q4_K_M.gguf
+    env:
+      FORGE_API_KEY: local-ci
+      FORGE_MODEL_ALIAS: forge-primary
+      FORGE_CONTEXT: '8192'
+      FORGE_PARALLEL: '4'
+      FORGE_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate benchmark and server script
+        run: |
+          python -m py_compile production/benchmark.py
+          python -c 'from production.benchmark import CASES; assert len(CASES)==40'
+          bash -n production/serve.sh
+      - name: Resolve and download model
+        env:
+          HF_REPO: ${{ matrix.repo }}
+          HF_FILE: ${{ matrix.file }}
+        run: |
+          set -euo pipefail
+          mkdir -p weights
+          curl -fsSL --retry 3 "https://huggingface.co/api/models/$HF_REPO" > model_metadata.json
+          revision=$(python -c 'import json; print(json.load(open("model_metadata.json"))["sha"])')
+          python -c 'import json,os; assert any(x["rfilename"]==os.environ["HF_FILE"] for x in json.load(open("model_metadata.json"))["siblings"])'
+          curl -fL --retry 3 "https://huggingface.co/$HF_REPO/resolve/$revision/$HF_FILE" -o weights/model.gguf
+          sha256sum weights/model.gguf | tee weight_sha256.txt
+          echo "MODEL_PATH=$PWD/weights/model.gguf" >> "$GITHUB_ENV"
+          echo "MODEL_REVISION=$revision" >> "$GITHUB_ENV"
+      - name: Serve model on loopback
+        run: |
+          set -euo pipefail
+          docker pull ghcr.io/ggml-org/llama.cpp:server
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' ghcr.io/ggml-org/llama.cpp:server)
+          echo "$digest" > runtime_digest.txt
+          FORGE_IMAGE="$digest" bash production/serve.sh
+          for i in $(seq 1 180); do
+            if curl -fsS -H "Authorization: Bearer $FORGE_API_KEY" http://127.0.0.1:8080/health; then exit 0; fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' forge-model)" != true ]]; then docker logs forge-model; exit 1; fi
+            sleep 2
+          done
+          docker logs forge-model
+          exit 1
+      - name: Execute actual downstream tasks and concurrent load
+        run: |
+          set -euo pipefail
+          python -u production/benchmark.py --model forge-primary --out production_results.json | tee benchmark_output.txt
+      - name: Capture server diagnostics
+        if: always()
+        run: |
+          docker logs forge-model > server.log 2>&1 || true
+          docker stats --no-stream forge-model > server_stats.txt 2>&1 || true
+          docker rm -f forge-model || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: forge-production-${{ matrix.name }}
+          path: |
+            production_results.json
+            benchmark_output.txt
+            server.log
+            server_stats.txt
+            model_metadata.json
+            weight_sha256.txt
+            runtime_digest.txt
+          if-no-files-found: warn
+          retention-days: 30
