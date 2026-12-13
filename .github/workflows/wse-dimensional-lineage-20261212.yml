@@ -1,0 +1,65 @@
+name: WSE dimensional lineage and causal development
+on:
+  push:
+    branches: [research/wse-dimensional-lineage-20261212]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seed: 0
+            artifact: 16589421994
+            sha: 2fe2c4d18432a4c95d181815273d74eb4a1433cbeee7b24e41d5e3c352d63e4b
+          - seed: 1
+            artifact: 16587601065
+            sha: 5f270d740ed0a4165be8344a771988f61ff73f7d4f8098c1c68941b586a027aa
+          - seed: 2
+            artifact: 16589081809
+            sha: c957a4893b8804d1f980305374bf4aa476bf09444ff8595252e2fce7864485b4
+          - seed: 3
+            artifact: 16586444463
+            sha: 53fbd4f3481d17a6afbd3f97e294acbc79f7b0832ecda8c2129799812d0f0060
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      PREVIOUS_ARTIFACT: ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Recover prior WSE checkpoints with checksum verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/${{ matrix.artifact }}/zip > previous.zip
+          echo "${{ matrix.sha }}  previous.zip" | sha256sum -c -
+          mkdir previous
+          unzip -j previous.zip 'composition_*.pt' composition_results.json requirements-run.txt -d previous
+      - name: Install CPU dependencies
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install 'transformers>=4.51,<5' accelerate safetensors huggingface_hub
+          pip freeze > requirements-run.txt
+      - name: Trace subspace history and execute paired causal continuation
+        run: |
+          set -o pipefail
+          python -u experiments/qwen-developmental-degeneracy/wse_dimensional_lineage.py --seed ${{ matrix.seed }} --new-steps 120 2>&1 | tee run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wse-lineage-${{ matrix.seed }}
+          path: |
+            lineage_results.json
+            lineage_splits.json
+            lineage_*.pt
+            run.log
+            requirements-run.txt
+          if-no-files-found: warn
