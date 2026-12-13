@@ -1,4 +1,4 @@
-name: Seven modulo lifetimes - day continuation
+name: Modulo local silence - gated V2 production continuation
 on:
   push:
     branches: ['research/modulo-day-seven']
@@ -13,19 +13,14 @@ jobs:
   continue:
     name: ${{ matrix.arm }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 2
       matrix:
         include:
-          - {arm: 'original', ref: 'd6fb3d109c8f796ec4427977503a2911fd9330d0', mode: 'original', rate: '0', kind: 'none', out: 'run', artifact: '16608013984', sha: 'f63cb91cafc38466e32181d1077394b0b1a0b8e5c8509df42e70e84451d2e28c', ticks: '449085000'}
-          - {arm: 'oracle_rare', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16608748285', sha: 'f4b19d0f772ad359450394b2fa5c9682b9b4be5c711d205b50708b88d978de18', ticks: '550095000'}
-          - {arm: 'oracle_zero', ref: '29312f0ef9bd3862b98a1451af640ccddad33c7d', mode: 'oracle', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16608573734', sha: '8a10b9a3b2d1d867d65b0a68729bada6bd6a7ff6f8e5baa443c0bdfbe7c3f74d', ticks: '517755000'}
-          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16608588804', sha: '517cf4a22c1c09571376a40b771af952aac146974918665e90369f5dd439a86c', ticks: '632730000'}
-          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16608408013', sha: '66f1e75728af70358e24a875116f93cf6012c24585c87c4dd1b7c646c3e6fc93', ticks: '651000000'}
-          - {arm: 'prepared', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'prepared', out: 'oracle_run', artifact: '16608048731', sha: '7553bcd00075471f5f92cbbad7ecf85ddd88dc23bf1273ec6bacda48b68acb95', ticks: '311535000'}
-          - {arm: 'shuffled', ref: '3fb04c6d4179d16775fc8df08deccadc3248b4b7', mode: 'extension', rate: '0.03', kind: 'shuffled', out: 'oracle_run', artifact: '16608976584', sha: '39c7b598a006368af975a7befd2d8c319faba2232f885addad71ea40c7bb8566', ticks: '304185000'}
+          - {arm: 'local_rare', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0.03', kind: 'none', out: 'oracle_run', artifact: '16646646287', sha: '08212098bee57a8b76be8af2d3d6b7ec6458bc0dcf1870e99a87f7f1be453665', ticks: '819315000', validation: '16637935592', validation_sha: '23883beca83488459e516c0439a9a2427d864910c1c44cd32352c29d444bfaf5'}
+          - {arm: 'local_zero', ref: 'e23e680d134968ad8eaf5b7717b45be8ce868f26', mode: 'local', rate: '0', kind: 'none', out: 'oracle_run', artifact: '16646870544', sha: '3deba83746c2dcf2fed04070a58887e5ef3b6a33c9ad3c9535a40eb9c8c38115', ticks: '782565000', validation: '16636853701', validation_sha: '3c0a9e04cbfb5d60f7cab81d84e44615c8d75465206794de7d7879514cda0196'}
     env:
       OMP_NUM_THREADS: '1'
       OPENBLAS_NUM_THREADS: '1'
@@ -40,6 +35,8 @@ jobs:
       PARENT_ID: ${{ matrix.artifact }}
       PARENT_SHA: ${{ matrix.sha }}
       PARENT_TICKS: ${{ matrix.ticks }}
+      VALIDATION_ID: ${{ matrix.validation }}
+      VALIDATION_SHA: ${{ matrix.validation_sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,6 +67,34 @@ jobs:
           mkdir -p "experiment/$OUT"
           python -m zipfile -e handoff.zip "experiment/$OUT"
           cd experiment
+          # Run the already verified V2 implementation against the newest exact checkpoint
+          # on this very runner before allowing any production advancement.
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$VALIDATION_ID/zip" > v2_reference.zip
+          echo "$VALIDATION_SHA  v2_reference.zip" | sha256sum -c -
+          unzip -p v2_reference.zip native_v2.cpp > native_v2.cpp
+          unzip -p v2_reference.zip validate_v2.py > validate_v2.py
+          echo 'bbbf1cb247966cae5f34f6aebb4fe1a6498c38df49700a86f6f44b44d9c50606  native_v2.cpp' | sha256sum -c -
+          cp "$OUT/checkpoint.pt" parent_checkpoint.pt
+          cp "$OUT/night_summary.json" parent_summary.json
+          cp org_advance.py org_advance.prevalidation.py
+          sed -i 's/TARGET=952381/TARGET=9523810/' org_advance.py
+          g++ -O3 -march=native -ffp-contract=off -fno-fast-math -shared -fPIC native_v2.cpp -o native_v2.so
+          TICKS="$PARENT_TICKS" python -u validate_v2.py 2>&1 | tee v2_validation.log
+          echo 'cbe24655f840133313649175f223711382dad0a3b533839fc4320ab3ab34d6a6  candidate_kernels.py' | sha256sum -c -
+          python - <<'PY'
+          import json, pathlib, os
+          p=pathlib.Path('result.json')
+          d=json.loads(p.read_text())
+          assert d['start_ticks']==int(os.environ['PARENT_TICKS'])
+          assert d['rate']==float(os.environ['RATE'])
+          assert d['retain'] and d['v2_vs_v1']>1 and d['v2_vs_original']>1
+          assert all(d['checks'][k]['exact'] and d['checks'][k]['updates']==128 for k in ('latest','reset'))
+          assert d['checks']['reset']['reset_steps']
+          print('PRODUCTION V2 GATE PASSED',d)
+          PY
+          mkdir -p "$OUT/v2_evidence"
+          cp result.json trace_latest.json trace_reset.json v2_validation.log native_v2.cpp candidate_kernels.py validate_v2.py "$OUT/v2_evidence/"
+          mv org_advance.prevalidation.py org_advance.py
           python - <<'PY'
           import pathlib, os, torch, hashlib, json
           d=pathlib.Path(os.environ['OUT'])
@@ -119,6 +144,14 @@ jobs:
               if name=='oracle_train.py' and os.environ['MODE'] in ('local','extension'):
                   s=replace_once(s,"q['write_count']<=q['reset_count']<=CAPACITY","0<=q['write_count']<=min(q['reset_count'],CAPACITY)")
               compile(s,name,'exec');p.write_text(s)
+          # Same native functions and grouped optimizer as the successful exact replay.
+          assert os.environ['MODE']=='local'
+          k=pathlib.Path('oracle_kernel.py')
+          s=k.read_text()+"\nfrom candidate_kernels import forward_native as forward, backward_native as backward\n"
+          compile(s,str(k),'exec');k.write_text(s)
+          t=pathlib.Path('oracle_train.py');s=t.read_text()
+          s=replace_once(s,'    for i in range(first+1,a.target+1):','    fixed_shapes={n:tuple(p.shape) for n,p in m.named_parameters()}\n    assert m.V.shape[1]==7\n    for i in range(first+1,a.target+1):\n        assert {n:tuple(p.shape) for n,p in m.named_parameters()}==fixed_shapes')
+          compile(s,str(t),'exec');t.write_text(s)
           PY
           if [ "$MODE" = original ]; then python org_advance.py --verify; fi
           if [ "$MODE" != original ]; then
@@ -152,6 +185,7 @@ jobs:
           q=torch.load(cp,weights_only=True,map_location='cpu')
           clock=q['runtime']['clock']; parent=int(os.environ['PARENT_TICKS'])
           assert clock==105*q['step'] and clock>parent
+          assert q['model']['V'].shape[1]==7
           if os.environ['MODE']!='original': assert q['rate']==float(os.environ['RATE'])
           if os.environ['MODE']=='extension': assert q['kind']==os.environ['KIND']
           for dd in (q['model'],q['runtime']):
@@ -167,7 +201,7 @@ jobs:
           log.write_text(''.join(json.dumps(r)+'\n' for r in rows))
           (p/'checkpoint.tmp').unlink(missing_ok=True)
           wall=int(os.environ['TRAIN_WALL']); rc=int(os.environ['TRAIN_RC'])
-          m=dict(arm=os.environ['ARM'],start_ticks=parent,end_ticks=clock,delta_ticks=clock-parent,wall_seconds=wall,ticks_per_second=(clock-parent)/max(1,wall),exit_code=rc,checkpoint_sha256=hashlib.sha256(cp.read_bytes()).hexdigest(),acceleration='v1' if os.environ['MODE']=='local' else 'unchanged',terminal_interventions='not run at time cutoff')
+          m=dict(arm=os.environ['ARM'],start_ticks=parent,end_ticks=clock,delta_ticks=clock-parent,wall_seconds=wall,ticks_per_second=(clock-parent)/max(1,wall),exit_code=rc,checkpoint_sha256=hashlib.sha256(cp.read_bytes()).hexdigest(),acceleration='v2-host-revalidated',terminal_interventions='not run at time cutoff')
           (p/'night_summary.json').write_text(json.dumps(m,indent=2))
           print(json.dumps(m))
           assert rc in (0,124,137), 'unexpected trainer exit'
