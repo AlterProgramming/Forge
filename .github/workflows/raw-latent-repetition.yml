@@ -1,0 +1,70 @@
+name: Raw latent repetition
+on:
+  push:
+    branches: [research/raw-latent-repetition-20261213]
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Frozen Qwen block recurrence
+        run: |
+          cat > repeat.py <<'PY'
+          import json, torch
+          import torch.nn.functional as F
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tokenizer=AutoTokenizer.from_pretrained(name)
+          for p in model.parameters(): p.requires_grad_(False)
+          def rms(z): return z.square().mean().sqrt()
+          def cosine(x,y): return float(F.cosine_similarity(x.flatten(1),y.flatten(1)).mean())
+          @torch.inference_mode()
+          def run():
+              texts=['The river flows through the valley.','A theorem follows from its assumptions.','The cat slept beside the window.','Seven plus five is twelve.']
+              ids=tokenizer(texts,return_tensors='pt',padding=True).input_ids[:,:6]
+              # Use fixed equal-length token prefixes, no padding in the six-token slice.
+              assert (ids!=tokenizer.pad_token_id).all(), 'Unexpected padding in fixed prefix'
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float()
+              init=[h[:2],h[2:]]
+              T=h.shape[1]
+              pos=torch.arange(T).unsqueeze(0).expand(2,-1)
+              mask=torch.full((2,1,T,T),float('-inf')).triu(1)
+              pe=model.model.rotary_emb(init[0],pos)
+              def apply(index,x):
+                  y=model.model.layers[index](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return y[0] if isinstance(y,tuple) else y
+              out={'model':name,'revision':model.config._commit_hash,'token_ids':ids.tolist(),'conditions':{}}
+              for pair in [(14,15),(14,14)]:
+                  for cross in (False,True):
+                      for norm in (False,True):
+                          key=f'{pair}_{cross=}_{norm=}'
+                          states=[x.clone() for x in init]; hist=[torch.stack(states)]; rows=[]
+                          for t in range(1,1025):
+                              old=states; src=old[::-1] if cross else old
+                              states=[apply(i,x) for i,x in zip(pair,src)]
+                              if norm: states=[x*rms(z)/rms(x).clamp_min(1e-12) for x,z in zip(states,init)]
+                              q=torch.stack(states); p=hist[-1]
+                              if t in [1,2,8,32,128,512,1024]:
+                                  d={'t':t,'rms':float(rms(q)),'step_relative':float(rms(q-p)/rms(p)),'step_cosine':cosine(q,p),'ab_cosine':cosine(*states)}
+                                  if len(hist)>1:
+                                      d.update(lag2_relative=float(rms(q-hist[-2])/rms(hist[-2])),lag2_cosine=cosine(q,hist[-2]))
+                                  rows.append(d);print(key,json.dumps(d),flush=True)
+                              hist=(hist+[q.clone()])[-2:]
+                          out['conditions'][key]=rows
+                          with open('qwen_repeat_results.json','w') as f:json.dump(out,f,indent=2)
+          run()
+          PY
+          python repeat.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-repeat-results
+          path: qwen_repeat_results.json
