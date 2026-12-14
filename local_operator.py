@@ -60,10 +60,10 @@ once('sn[r]=f(.99)*s[r]+live','''if mode>=12 and mode<=14 and r==region and at<=
                 else:
                     dd=z.copy();dd[:14]=donor[t,r,:14]
                     if mode==13:dd[14:]=donor[t,r,14:]
-                    dl,_,_,_=contribution(dd,W[r],b[r,0],V[r],c[r,:,0,:],R[r],rb[r,0],gate)
+                    donor_live,_,_,_=contribution(dd,W[r],b[r,0],V[r],c[r,:,0,:],R[r],rb[r,0],gate)
                     dd[14:]=0
                     d0,_,_,_=contribution(dd,W[r],b[r,0],V[r],c[r,:,0,:],R[r],rb[r,0],gate)
-                    live=live+((dl-d0)-(live-native0))
+                    live=live+((donor_live-d0)-(live-native0))
             sn[r]=f(.99)*(s[(r+5)%6] if mode==3 else s[r])+live''')
 once('        S[t+33]=sn','''        if mode==7 and t==at:
             sn[region,0]+=impulse
