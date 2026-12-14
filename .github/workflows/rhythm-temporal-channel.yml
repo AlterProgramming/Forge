@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 8
       matrix:
         source: [0, 3]
         mode: [original, bounded, centered, held]
@@ -61,7 +61,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python -m py_compile experiments/rhythm_temporal_channel.py
+          python -m py_compile experiments/rhythm_temporal_channel.py experiments/rhythm_channel_audit.py experiments/rhythm_location_factorial.py
+          echo "TEMPORAL_START source=${{ matrix.source }} mode=${{ matrix.mode }} commit=$GITHUB_SHA"
           python -u experiments/rhythm_temporal_channel.py --source ${{ matrix.source }} --mode ${{ matrix.mode }} | tee temporal_channel_output.txt
       - uses: actions/upload-artifact@v4
         if: always()
