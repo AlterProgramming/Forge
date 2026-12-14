@@ -2,7 +2,7 @@ name: Modulo local operator
 on:
   push:
     branches: ['research/modulo-local-operator-20261214']
-    paths: ['.github/workflows/modulo-local-operator.yml']
+    paths: ['.github/workflows/modulo-local-operator.yml', 'local_operator.py']
 permissions:
   contents: read
   actions: read
