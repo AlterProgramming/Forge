@@ -161,8 +161,8 @@ for condition in ('natural','matched_shuffle'):
             cnt+=due.long()
             if base is not None:
                 for r in range(6):
-                    c=credit(p,saved,base,r,chosen[1])
-                    if c is not None:audits.append(dict(step=i,region=r+1,drive=float(drive.reshape(-1)[r]),due=int(due.reshape(-1)[r]),**c))
+                    obs=credit(p,saved,base,r,chosen[1])
+                    if obs is not None:audits.append(dict(step=i,region=r+1,drive=float(drive.reshape(-1)[r]),due=int(due.reshape(-1)[r]),**obs))
             for name in REG:
                 par=getattr(net,name);ma,sq=mom[name]
                 for j in due.reshape(-1).nonzero().flatten().tolist():
