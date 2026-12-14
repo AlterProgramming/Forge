@@ -1,0 +1,104 @@
+name: Qwen relative stability
+on:
+  push:
+    branches: [research/qwen-relative-stability-20261214]
+jobs:
+  dynamics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Common and differential disturbance
+        run: |
+          cat > modes.py <<'PY'
+          import json, torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(name)
+          def rms(x): return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              texts=['The river flows through the valley.','A theorem follows from its assumptions.','The cat slept beside the window.','Seven plus five is twelve.']
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,2,6,-1)
+              target=float(h.square().mean().sqrt())
+              def norm(x): return x*target/rms(x).clamp_min(1e-12)
+              def stat(x): return (rms(x)/target).flatten().tolist()
+              h=norm(h)
+              def apply(i,x):
+                  if i is None:return x
+                  B,T,D=x.shape
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[i](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return y[0] if isinstance(y,tuple) else y
+              def advance(s,pair,e):
+                  a,b=s
+                  return torch.stack([norm(apply(pair[0],(1-e)*a+e*b)),norm(apply(pair[1],(1-e)*b+e*a))])
+              out={'model':name,'revision':model.config._commit_hash,'target_rms':target,'token_ids':ids.tolist(),'conditions':{}}
+              for label,pair in [('identity',(None,None)),('identical',(14,14)),('different',(14,15))]:
+                  for e in (0.,.1,.5,.9,.99,1.):
+                      s=h.clone();older=s.clone();prev=s.clone();pre=[]
+                      for t in range(1,513):
+                          s=advance(s,pair,e)
+                          if t in (32,128,256,512):pre.append({'t':t,'step':stat(s-prev),'lag2':stat(s-older),'contrast':stat(s[0]-s[1])})
+                          older,prev=prev,s
+                      # Each prompt pair gets two reproducible noise directions orthogonal to both states.
+                      a,b=s
+                      aa=a.flatten(1)
+                      bb=b.flatten(1)
+                      q1=aa/aa.norm(dim=1,keepdim=True).clamp_min(1e-12)
+                      r=bb-(bb*q1).sum(1,keepdim=True)*q1
+                      q2=r/r.norm(dim=1,keepdim=True).clamp_min(1e-12)
+                      branches=[s.clone()];labels=[]
+                      for seed in (43,71):
+                          n=torch.randn(aa.shape,generator=torch.Generator().manual_seed(seed))
+                          n=n-(n*q1).sum(1,keepdim=True)*q1-(n*q2).sum(1,keepdim=True)*q2
+                          n=n.reshape_as(a);n=norm(n)
+                          for amp in (.1,.5):
+                              for mode,sign in [('common',1),('differential',-1)]:
+                                  branches.append(norm(s+amp*torch.stack([n,sign*n])))
+                                  labels.append(f'{seed}_{amp}_{mode}')
+                      z=torch.cat(branches,dim=1);rows=[]
+                      def measure(t,z):
+                          base,*others=z.split(2,dim=1)
+                          result={'t':t,'reference_contrast':stat(base[0]-base[1]),'branches':{}}
+                          for k,p in zip(labels,others):
+                              da,db=p-base
+                              result['branches'][k]={'joint':stat(p-base),'common':stat((da+db)/2),'differential':stat((da-db)/2),'relation_vector_error':stat((p[0]-p[1])-(base[0]-base[1])),'contrast':stat(p[0]-p[1])}
+                          return result
+                      rows.append(measure(0,z))
+                      for t in range(1,513):
+                          z=advance(z,pair,e)
+                          if t in (1,2,4,8,16,32,64,128,256,512):rows.append(measure(t,z))
+                      k=f'{label}_{e}'
+                      out['conditions'][k]={'pre':pre,'recovery':rows}
+                      # Print compact summaries and retain per-prompt/per-direction raw measurements.
+                      def pooled(row,mode,amp,metric):
+                          v=[x for key,b in row['branches'].items() if key.endswith(f'_{amp}_{mode}') for x in b[metric]]
+                          return (sum(x*x for x in v)/len(v))**.5
+                      summary=[]
+                      for row in rows:
+                          d={'t':row['t'],'reference_contrast':row['reference_contrast']}
+                          for amp in (.1,.5):
+                              for mode in ('common','differential'):
+                                  d[f'{amp}_{mode}']={m:pooled(row,mode,amp,m) for m in ('joint','common','differential','relation_vector_error')}
+                          summary.append(d)
+                      print(k,json.dumps({'pre':pre,'summary':summary}),flush=True)
+                      with open('qwen_relative_stability.json','w') as f:json.dump(out,f,indent=2)
+          run()
+          PY
+          python modes.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-relative-stability
+          path: qwen_relative_stability.json
