@@ -1,0 +1,58 @@
+name: Modulo local operator
+on:
+  push:
+    branches: ['research/modulo-local-operator-20261214']
+    paths: ['.github/workflows/modulo-local-operator.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rate: '0', ticks: '651000000', artifact: '16608408013', sha: '66f1e75728af70358e24a875116f93cf6012c24585c87c4dd1b7c646c3e6fc93'}
+          - {rate: '0.03', ticks: '632730000', artifact: '16608588804', sha: '517cf4a22c1c09571376a40b771af952aac146974918665e90369f5dd439a86c'}
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      RATE: ${{ matrix.rate }}
+      TICKS: ${{ matrix.ticks }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Verify and unpack frozen inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py local_operator.py experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > parent.zip
+          echo "$SHA  parent.zip" | sha256sum -c -
+          unzip -p parent.zip checkpoint.pt > experiment/parent_checkpoint.pt
+          unzip -p parent.zip night_summary.json > experiment/parent_summary.json
+      - name: Compare live local operators with replay and foil controls
+        working-directory: experiment
+        run: python -u local_operator.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-operator-${{ matrix.rate }}
+          path: experiment/local_operator/
+          if-no-files-found: warn
