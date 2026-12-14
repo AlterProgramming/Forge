@@ -1,0 +1,55 @@
+name: Qwen signed causal response
+on:
+  push:
+    branches: [research/qwen-signed-causal-response-20261214]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  investigate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        mode: [spike_32_0, spike_32_1, spike_32_2, spike_53_0, spike_53_1, spike_53_2, other_32_0, other_32_1, other_32_2, other_53_0, other_53_1, other_53_2]
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install original CPU dependencies
+        run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3 accelerate safetensors
+      - name: Retrieve immutable spike artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16791406149/zip" > original.zip
+          echo 'd22e4921e40920c8ea25ee81edffaee3683167a171b31b4c98f5b5efdc819b06  original.zip' | sha256sum -c -
+          python -m zipfile -e original.zip original
+          test -f original/adaptive_report.json
+      - name: Replay and intervene on the original trajectory
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile experiments/qwen_signed_response.py
+          python -u experiments/qwen_signed_response.py | tee signed_response.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-response-${{ matrix.mode }}
+          path: |
+            signed_response.json
+            signed_response.log
+          if-no-files-found: warn
+          retention-days: 30
