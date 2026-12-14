@@ -1,0 +1,145 @@
+name: Qwen compositional induction
+on:
+  push:
+    branches: [research/qwen-cycle-combinatorial-20261214]
+jobs:
+  composition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sources: ['0-1','0-2','1-2']
+        phase: ['0','1']
+        beta: ['0.05','0.10']
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Acquire sources and compare factorial interventions
+        env:
+          SOURCES: ${{ matrix.sources }}
+          PHASE: ${{ matrix.phase }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > combinatorial.py <<'PY'
+          import os,json,time,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(name)
+          alpha=.99;beta=float(os.environ['BETA']);offset=int(os.environ['PHASE']);ix=list(map(int,os.environ['SOURCES'].split('-')))
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten().tolist()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def metrics(s,p,pp):return {'step':joint(s-p),'lag2':joint(s-pp),'contrast':contrast(s)}
+              def cycle(m,i):return m['step'][i]>.1 and m['contrast'][i]>.1 and m['lag2'][i]<.001
+              def phase(x,y,yp):return [min(a,b) for a,b in zip(joint(x-y),joint(x-yp))]
+              h=norm(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,apply(mix(h))
+              burn=metrics(h,p,pp)
+              # Reproduce the previous acquisition experiment, including matched shams.
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone()
+              dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  sn,dn,sr,dr=z.split(8,dim=1)
+                  s=sn;dpp,dp,d=dp,d,dn
+              acquired=metrics(d,dp,dpp)
+              acquired_idx=[0,2,3]
+              sources=[acquired_idx[i] for i in ix]
+              # Pairs acquired separately from one founder, not independent ancestry.
+              a=d[:,sources].clone();ap=dp[:,sources].clone();app=dpp[:,sources].clone()
+              eligibility=[cycle(acquired,i) for i in sources]
+              source_dist=phase(a[:,:1],a[:,1:2],ap[:,1:2])[0]
+              source_founder_dist=phase(a,s[:,sources],s[:,sources].flip(0))
+              target_idx=[1,2,3,4]
+              N=len(target_idx)
+              arms=['isolated','A_full','B_full','A_half','B_half','AB_live','AB_replay','AB_shuffled','AB_mean','AB_norm']
+              base=h[:,target_idx].clone()
+              z=base.repeat(1,len(arms),1,1);zp=z.clone();zpp=z.clone()
+              a0=a.clone();a1=ap.clone()
+              g=torch.Generator().manual_seed(173)
+              rows=[];doses={k:[] for k in arms}
+              def signal_pair(s,sp):
+                  return s[0,0],(sp if offset else s)[0,1]
+              def states(z):return dict(zip(arms,z.split(N,dim=1)))
+              def observe(t):
+                  zz=states(z);zpz=states(zp);zppz=states(zpp)
+                  row={'t':t,'arms':{},'sources':metrics(a,ap,app)}
+                  for k,x in zz.items():
+                      r={'metrics':metrics(x,zpz[k],zppz[k]),'distances':{}}
+                      for j,y in zz.items():
+                          if j!=k:r['distances'][j]=phase(x,y,zpz[j])
+                      for j in (0,1):
+                          y=a[:,j:j+1].expand_as(x);yp=ap[:,j:j+1].expand_as(x)
+                          r['distances']['source'+str(j)]=phase(x,y,yp)
+                      row['arms'][k]=r
+                  return row
+              rows.append(observe(0))
+              for t in range(1,2049):
+                  mixed=mix(z);chunks=states(mixed)
+                  if t<=1024:
+                      A,B=signal_pair(a,ap)
+                      Ar,Br=signal_pair(a0 if t%2 else a1,a1 if t%2 else a0)
+                      Aprev,Bprev=signal_pair(ap,a)
+                      # Shuffle joint phase together, retaining the paired state distribution.
+                      choose=torch.rand((N,1,1),generator=g)<.5
+                      live=(A+B)/2
+                      signals={'A_full':(A,beta),'B_full':(B,beta),'A_half':(A,beta/2),'B_half':(B,beta/2),'AB_live':(live,beta),'AB_replay':((Ar+Br)/2,beta),'AB_shuffled':(torch.where(choose,live,(Aprev+Bprev)/2),beta),'AB_mean':((A+B+Aprev+Bprev)/4,beta),'AB_norm':(norm(live),beta)}
+                      for k,(sig,b) in signals.items():
+                          y=chunks[k][0]
+                          if t in (1,32,128,512,1024):doses[k].append((rms(b*(sig-y))/target).flatten().tolist())
+                          chunks[k][0]=(1-b)*y+b*sig
+                  # Same batch and same number of block evaluations for every arm.
+                  new=apply(torch.cat([mix(a),mixed],dim=1))
+                  an,zn=new.split([2,N*len(arms)],dim=1)
+                  app,ap,a=ap,a,an;zpp,zp,z=zp,z,zn
+                  if t in (1,32,128,512,1024,1025,1152,1536,1792,2048):rows.append(observe(t))
+              end=rows[-1];mid=rows[-2];results=[]
+              singles=['A_full','B_full','A_half','B_half']
+              for j,dst in enumerate(target_idx):
+                  eligible=all(eligibility) and source_dist>.1 and burn['contrast'][dst]<.001 and burn['step'][dst]<.001
+                  flags={k:cycle(end['arms'][k]['metrics'],j) and cycle(mid['arms'][k]['metrics'],j) for k in arms}
+                  combo=end['arms']['AB_live'];dist={k:v[j] for k,v in combo['distances'].items()}
+                  mdist={k:v[j] for k,v in mid['arms']['AB_live']['distances'].items()}
+                  novel=flags['AB_live'] and min(dist[k] for k in singles+['source0','source1','isolated'])>.1 and min(mdist[k] for k in singles+['source0','source1','isolated'])>.1
+                  both_required=eligible and flags['AB_live'] and not any(flags[k] for k in singles+['isolated'])
+                  results.append({'target':dst+1,'eligible':eligible,'persistent':flags,'both_required_tested':both_required,'novel_joint':eligible and novel,'joint_distance':dist,'metrics':{k:{m:v[j] for m,v in end['arms'][k]['metrics'].items()} for k in arms}})
+              out={'model':name,'revision':model.config._commit_hash,'beta':beta,'phase':offset,'source_ids':sources,'source_eligible':eligibility,'source_distance':source_dist,'source_founder_distance':source_founder_dist,'burn':burn,'acquired':acquired,'rows':rows,'doses':doses,'results':results,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_combinatorial.json','w') as f:json.dump(out,f,indent=2)
+              print('SUMMARY',json.dumps({k:v for k,v in out.items() if k not in ('rows','doses')}),flush=True)
+              print('DOSES',json.dumps(doses),flush=True)
+          run()
+          PY
+          python combinatorial.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: combinatorial-${{ matrix.sources }}-${{ matrix.phase }}-${{ matrix.beta }}
+          path: qwen_combinatorial.json
