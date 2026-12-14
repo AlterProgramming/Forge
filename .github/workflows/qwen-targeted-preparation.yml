@@ -1,0 +1,190 @@
+name: Qwen targeted computational preparation
+on:
+  push:
+    branches: [research/qwen-targeted-preparation-20261214]
+jobs:
+  preparation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        destination: ['1','2','3','4']
+        beta: ['0.05','0.10']
+    env:
+      HF_HUB_DISABLE_XET: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: qwen3-06b-c1899de-hub-v1
+      - name: Factorial preparation and probe direction experiment
+        env:
+          DEST: ${{ matrix.destination }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > preparation.py <<'PY'
+          import os,json,time,math,itertools,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B';revision='c1899de289a04d12100db370d81485cdf75e47ca'
+          for attempt in range(4):
+              try:
+                  model=AutoModelForCausalLM.from_pretrained(name,revision=revision,torch_dtype=torch.float32,attn_implementation='eager').eval()
+                  tok=AutoTokenizer.from_pretrained(name,revision=revision)
+                  break
+              except OSError:
+                  if attempt==3:raise
+                  time.sleep(30*(attempt+1))
+          alpha=.99;beta=float(os.environ['BETA']);dest=int(os.environ['DEST'])
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def unit(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return x.square().mean(dim=(0,2,3)).sqrt()/target
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return unit(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def batch(x):return torch.cat([apply(c) for c in x.split(16,dim=1)],dim=1)
+              def free(x):return batch(mix(x))
+              def cosine(x,y):return float(torch.nn.functional.cosine_similarity(x.flatten(),y.flatten(),dim=0))
+              h=unit(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,free(h)
+              eligible=bool(contrast(h)[dest]<.001 and joint(h-p)[dest]<.001)
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone()
+              dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  s,dn,sr,dr=z.split(8,dim=1);dpp,dp,d=dp,d,dn
+              ac=(joint(d-dp)>.1)&(contrast(d)>.1)&(joint(d-dpp)<.001)
+              a,b=d[0,2],d[0,3];ap,bp=dp[0,2],dp[0,3]
+              mean=(a+ap+b+bp)/4;plus=unit((a-ap+b-bp)/4);minus=unit((a-ap-b+bp)/4)
+              mu=mean.flatten();mu=mu/mu.norm()
+              def matched_random(ref,seed):
+                  f=ref.flatten();pr=(f*mu).sum();orth=(f-pr*mu).norm()
+                  g=torch.Generator().manual_seed(seed)
+                  r=torch.randn(f.shape,generator=g);r-=mu*(r*mu).sum();r=r/r.norm()
+                  return (pr*mu+orth*r).reshape_as(ref)
+              directions={'A':plus,'B':minus,'R1':matched_random(plus,173),'R2':matched_random(minus,271)}
+              for i,seed in enumerate((419,541,673,809),3):
+                  directions['R'+str(i)]=matched_random(plus if i%2 else minus,seed)
+              dkeys=list(directions);randoms=dkeys[2:]
+              histories=['isolated','mean','A','B','R1','R2'];z=h[:,dest:dest+1].repeat(1,len(histories),1,1)
+              times=[16,32,64];checkpoints=[t+i for t in times for i in (0,1)]
+              shots=[];dose_energy=torch.zeros(len(histories),dtype=torch.float64)
+              for t in range(1,66):
+                  q=mix(z)
+                  for j,k in enumerate(histories):
+                      if k=='isolated':continue
+                      sig=mean if k=='mean' else mean+(1 if t%2 else -1)*.21*directions[k]
+                      delta=beta*(sig-q[0,j]);dose_energy[j]+=(rms(delta).double().item()/target)**2
+                      q[0,j]+=delta
+                  z=apply(q)
+                  if t in checkpoints:
+                      for j,k in enumerate(histories):
+                          shots.append((k,t,z[:,j:j+1].clone(),float((dose_energy[j]/t).sqrt())))
+              arms=[('sham',0.,0)]+[(k,e,s) for k in dkeys for e in (.002,.01) for s in (-1,1)]
+              M=len(arms);N=len(shots);L=M*N
+              q=torch.cat([mix(x).repeat(1,M,1,1) for _,_,x,_ in shots],dim=1)
+              for j in range(N):
+                  for i,(k,e,s) in enumerate(arms):
+                      if k!='sham':q[0,j*M+i]+=e*s*directions[k]
+              z=batch(q);horizons=[1,4,16,32,64,128,256];records=[]
+              for t in range(1,257):
+                  if t>1:z=free(z)
+                  if t not in horizons:continue
+                  for j,(hist,cutoff,x,dose) in enumerate(shots):
+                      i=j*M;base=z[:,i:i+1];block=z[:,i:i+M]
+                      raw=joint(block-base)
+                      quotient=torch.minimum(raw,joint(block-base.flip(0)))
+                      responses=[]
+                      for k,(direction,e,sign) in enumerate(arms):
+                          if k:responses.append({'direction':direction,'dose':e,'sign':sign,'raw':float(raw[k]),'quotient':float(quotient[k]),'gain':float(quotient[k])/e,'contrast':float(contrast(block)[k])})
+                      records.append({'history':hist,'cutoff':cutoff,'horizon':t,'preparation_injection_rms':dose,'initial_contrast':float(contrast(x)[0]),'sham_contrast':float(contrast(base)[0]),'responses':responses})
+              # Separate directional interaction from global response changes.
+              table={(r['history'],r['cutoff'],r['horizon']):r for r in records}
+              def gains(hist,t,H):
+                  return {(v['direction'],v['dose'],v['sign']):v['gain'] for v in table[hist,t,H]['responses']}
+              def median(a):return float(torch.tensor(a,dtype=torch.float64).median())
+              # Fixed noise floor in gain units. Preserve raw data to audit floor sensitivity.
+              floor=.005
+              profiles=[]
+              for hist in histories:
+                  for t in checkpoints:
+                      for H in horizons:
+                          g=gains(hist,t,H);b0=gains('mean',t,H)
+                          entries={}
+                          for k in dkeys:
+                              folds=[];specific=[];response=[]
+                              for e in (.002,.01):
+                                  for sign in (-1,1):
+                                      f=max(g[k,e,sign],floor)/max(b0[k,e,sign],floor)
+                                      refs=[max(g[r,e,sign],floor)/max(b0[r,e,sign],floor) for r in randoms if r!=k]
+                                      folds.append(f);specific.append(f/max(median(refs),1e-12));response.append(g[k,e,sign]*e)
+                              entries[k]={'fold':folds,'relative_to_random_median':specific,'response':response,'targeted':min(folds)>=2 and min(specific)>=2 and min(response)>=.005}
+                          profiles.append({'history':hist,'cutoff':t,'horizon':H,'directions':entries})
+              P={(r['history'],r['cutoff'],r['horizon']):r['directions'] for r in profiles}
+              targeted=[]
+              for hist in ('A','B','R1','R2'):
+                  for t in times:
+                      for H in horizons:
+                          for k in dkeys:
+                              a0=P[hist,t,H][k];a1=P[hist,t+1,H][k]
+                              if a0['targeted'] and a1['targeted']:
+                                  targeted.append({'preparation':hist,'probe':k,'cutoff':t,'horizon':H,'min_fold':min(a0['fold']+a1['fold']),'min_specific':min(a0['relative_to_random_median']+a1['relative_to_random_median']),'min_response':min(a0['response']+a1['response'])})
+              # Stronger primary comparison: do A and B preparation reverse preference
+              # for A/B probes, at the same time, in both phases, both doses and both signs?
+              reversals=[]
+              for t in times:
+                  for H in horizons:
+                      votes=[];ratios=[]
+                      for tt in (t,t+1):
+                          ga=gains('A',tt,H);gb=gains('B',tt,H)
+                          for e in (.002,.01):
+                              for sign in (-1,1):
+                                  aa,ab,ba,bb=[g[k,e,sign] for g,k in ((ga,'A'),(ga,'B'),(gb,'A'),(gb,'B'))]
+                                  r1=aa/max(ab,floor);r2=bb/max(ba,floor)
+                                  r3=ab/max(aa,floor);r4=ba/max(bb,floor)
+                                  v=1 if min(r1,r2)>=2 and e*min(aa,bb)>=.005 else -1 if min(r3,r4)>=2 and e*min(ab,ba)>=.005 else 0
+                                  votes.append(v);ratios.append([r1,r2,r3,r4])
+                      if votes[0] and all(v==votes[0] for v in votes):reversals.append({'cutoff':t,'horizon':H,'orientation':votes[0],'ratios':ratios})
+              # Publish all matched comparisons at primary horizon without selecting winners.
+              primary=[]
+              for hist in histories:
+                  for t in times:
+                      q0=P[hist,t,64];q1=P[hist,t+1,64]
+                      primary.append({'history':hist,'cutoff':t,'directions':{k:{'median_fold':median(q0[k]['fold']+q1[k]['fold']),'median_specific':median(q0[k]['relative_to_random_median']+q1[k]['relative_to_random_median']),'median_response':median(q0[k]['response']+q1[k]['response'])} for k in dkeys}})
+              out={'model':name,'revision':revision,'destination':dest,'beta':beta,'target_eligible':eligible,'source_eligible':[bool(ac[i]) for i in (2,3)],'directions':{k:{j:cosine(x,y) for j,y in directions.items()} for k,x in directions.items()},'trajectories':L,'snapshots':N,'horizons':horizons,'targeted':targeted,'reversals':reversals,'primary':primary,'records':records,'profiles':profiles,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_targeted_preparation.json','w') as f:json.dump(out,f,indent=2)
+              print('SUMMARY',json.dumps({k:v for k,v in out.items() if k not in ('records','profiles')}),flush=True)
+          run()
+          PY
+          python preparation.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: targeted-preparation-${{ matrix.destination }}-${{ matrix.beta }}
+          path: qwen_targeted_preparation.json
