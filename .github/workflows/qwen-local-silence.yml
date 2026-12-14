@@ -1,0 +1,177 @@
+name: Qwen receiver-local silence
+on:
+  push:
+    branches: [research/qwen-local-silence-20261214]
+jobs:
+  silence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        sources: ['0-1','0-2','1-2']
+        beta: ['0.05','0.10']
+    env:
+      HF_HUB_DISABLE_XET: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: qwen3-06b-c1899de-hub-v1
+      - name: Compare local silence, shadow probing and fixed cutoffs
+        env:
+          SOURCES: ${{ matrix.sources }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > silence.py <<'PY'
+          import os,json,time,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B';revision='c1899de289a04d12100db370d81485cdf75e47ca'
+          for attempt in range(4):
+              try:
+                  model=AutoModelForCausalLM.from_pretrained(name,revision=revision,torch_dtype=torch.float32,attn_implementation='eager').eval()
+                  tok=AutoTokenizer.from_pretrained(name,revision=revision)
+                  break
+              except OSError:
+                  if attempt==3:raise
+                  time.sleep(30*(attempt+1))
+          alpha=.99;beta=float(os.environ['BETA']);ix=list(map(int,os.environ['SOURCES'].split('-')))
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return x.square().mean(dim=(0,2,3)).sqrt()/target
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def batch(x):return torch.cat([apply(c) for c in x.split(16,dim=1)],dim=1)
+              def free(x):return batch(mix(x))
+              def metrics(x,p,pp):return {'step':joint(x-p),'lag2':joint(x-pp),'contrast':contrast(x)}
+              def cycle(m):return (m['step']>.1)&(m['contrast']>.1)&(m['lag2']<.001)
+              h=norm(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,free(h)
+              burn=metrics(h,p,pp)
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone()
+              dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  # Keep original acquisition batch shape for reproducibility.
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  s,dn,sr,dr=z.split(8,dim=1);dpp,dp,d=dp,d,dn
+              acquired=cycle(metrics(d,dp,dpp))
+              src=[0,2,3];a,b=[src[i] for i in ix]
+              mean=(d[0,a]+dp[0,a]+d[0,b]+dp[0,b])/4
+              plus=(d[0,a]-dp[0,a]+d[0,b]-dp[0,b])/4
+              minus=(d[0,a]-dp[0,a]-d[0,b]+dp[0,b])/4
+              signals={'plus':plus,'minus':minus,'minus_restored':minus*rms(plus)/rms(minus).clamp_min(1e-12),'static':torch.zeros_like(mean)}
+              # Gates are fixed in advance and never read future scoring labels.
+              # Shadow probes cost extra compute; actual pauses change the trajectory.
+              policies=['fixed0','fixed16','fixed32','fixed64','fixed128','fixed256','fixed1024','plateau','shadow16','shadow32','pause16']
+              lanes=[(sig,policy,j) for sig in signals for policy in policies for j in range(1,5)]
+              N=len(lanes);z=h[:,[j for _,_,j in lanes]].clone();zp=z.clone();zpp=z.clone()
+              meta=[{'signal':sig,'policy':pol,'target':j,'eligible':bool(acquired[a] and acquired[b] and burn['contrast'][j]<.001 and burn['step'][j]<.001),'messages':0,'extra_pair_ticks':0,'stop':None,'pause_until':0,'pause_contrast':0.,'plateau_streak':0,'tests':0,'failed_tests':0,'events':[]} for sig,pol,j in lanes]
+              def qualifies(c0,ce,lag,step):
+                  # A local retention/repetition proxy, not the final 1024-tick label.
+                  return ce>=.02 and ce>=.8*c0 and lag<=.10*ce and step>=.5*ce
+              def record(i,t,kind,**kw):
+                  meta[i]['events'].append({'t':t,'kind':kind,**kw})
+              def stop(i,t,kind):
+                  meta[i]['stop']=t;record(i,t,kind)
+              def probe_due(t):return (t<=128 and t%8==0) or (t>128 and t%32==0)
+              def snapshot(t):
+                  m=metrics(z,zp,zpp)
+                  return {'t':t,**{k:v.tolist() for k,v in m.items()}}
+              history=[snapshot(0)]
+              evaluation={}
+              for t in range(1,2049):
+                  q=mix(z)
+                  if t<=1024:
+                      active=[]
+                      for i,(sig,pol,j) in enumerate(lanes):
+                          m=meta[i]
+                          if pol.startswith('fixed'):on=t<=int(pol[5:])
+                          else:on=m['stop'] is None and t>m['pause_until']
+                          if on:active.append(i);m['messages']+=1
+                      # Apply identical forcing to all active lanes.
+                      for sig,dv in signals.items():
+                          ii=[i for i in active if lanes[i][0]==sig]
+                          if ii:q[0,ii]+=(mean+(1 if t%2 else -1)*dv-q[0,ii])*beta
+                  zn=batch(q);zpp,zp,z=zp,z,zn
+                  now=metrics(z,zp,zpp)
+                  if t<=1024:
+                      for i,(_,pol,_) in enumerate(lanes):
+                          m=meta[i]
+                          if m['stop'] is not None:continue
+                          c=float(now['contrast'][i]);lag=float(now['lag2'][i]);step=float(now['step'][i])
+                          if pol=='plateau':
+                              good=c>=.1 and lag<=.05*c and step>=.5*c
+                              m['plateau_streak']=m['plateau_streak']+1 if good else 0
+                              if m['plateau_streak']>=4:stop(i,t,'local_plateau')
+                          elif pol=='pause16' and m['pause_until']==t:
+                              ok=qualifies(m['pause_contrast'],c,lag,step)
+                              record(i,t,'pause_result',accepted=ok,contrast=c,lag2=lag)
+                              if ok:stop(i,t,'pause_commit')
+                              else:m['failed_tests']+=1
+                              m['pause_until']=0
+                          elif pol=='pause16' and m['pause_until']==0 and t<=1008 and probe_due(t) and c>=.02:
+                              m['tests']+=1;m['pause_contrast']=c;m['pause_until']=t+16
+                              record(i,t,'pause_start',contrast=c)
+                      # Counterfactual shadow computations run only from the receiver's current state.
+                      for pol,L in [('shadow16',16),('shadow32',32)]:
+                          if not probe_due(t):continue
+                          ii=[i for i,(_,pname,_) in enumerate(lanes) if pname==pol and meta[i]['stop'] is None and float(now['contrast'][i])>=.02]
+                          if not ii:continue
+                          zz=z[:,ii].clone();pr=zz.clone();pr2=zz.clone()
+                          for _ in range(L):pr2,pr,zz=pr,zz,free(zz)
+                          probe=metrics(zz,pr,pr2)
+                          for k,i in enumerate(ii):
+                              m=meta[i];m['tests']+=1;m['extra_pair_ticks']+=L
+                              c0=float(now['contrast'][i]);ce=float(probe['contrast'][k]);lag=float(probe['lag2'][k]);step=float(probe['step'][k])
+                              ok=qualifies(c0,ce,lag,step)
+                              record(i,t,'shadow_result',accepted=ok,start_contrast=c0,end_contrast=ce,lag2=lag)
+                              if ok:stop(i,t,'shadow_commit')
+                              else:m['failed_tests']+=1
+                  if t in (8,16,32,64,128,256,512,768,1024,1280,1536,1792,2048):history.append(snapshot(t))
+                  if t in (1792,2048):evaluation[t]=cycle(now).tolist()
+              final=metrics(z,zp,zpp)
+              results=[]
+              for i,m in enumerate(meta):
+                  m['persistent']=bool(evaluation[1792][i] and evaluation[2048][i])
+                  m['contrast']=float(final['contrast'][i]);m['step']=float(final['step'][i]);m['lag2']=float(final['lag2'][i])
+                  m['total_pair_ticks']=2048+m['extra_pair_ticks']
+                  if m['policy'].startswith('fixed'):m['stop']=int(m['policy'][5:])
+                  results.append(m)
+              out={'model':name,'revision':model.config._commit_hash,'sources':[a,b],'source_eligible':[bool(acquired[a]),bool(acquired[b])],'beta':beta,'results':results,'history':history,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_local_silence.json','w') as f:json.dump(out,f,indent=2)
+              print('SUMMARY',json.dumps({**{k:v for k,v in out.items() if k not in ('results','history')},'results':[{k:v for k,v in r.items() if k!='events'} for r in results]}),flush=True)
+          run()
+          PY
+          python silence.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: silence-${{ matrix.sources }}-${{ matrix.beta }}
+          path: qwen_local_silence.json
