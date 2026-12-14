@@ -1,0 +1,161 @@
+name: Qwen local mode spectrum
+on:
+  push:
+    branches: [research/qwen-local-mode-spectrum-20261214]
+jobs:
+  spectrum:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        anchor: ['1','2','3','4']
+        beta: ['0.05','0.10']
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Extract and test local dynamical modes
+        env:
+          ANCHOR: ${{ matrix.anchor }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > spectrum.py <<'PY'
+          import os,json,time,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(name)
+          alpha=.99;rho=2*alpha-1;beta=float(os.environ['BETA']);anchor=int(os.environ['ANCHOR'])
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten().tolist()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def metrics(s,p,pp):return {'step':joint(s-p),'lag2':joint(s-pp),'contrast':contrast(s)}
+              def cycle(m,i):return m['step'][i]>.1 and m['contrast'][i]>.1 and m['lag2'][i]<.001
+              # Only the synchronized destination pairs are evolved; no acquired cycle is used.
+              h=norm(h[:,1:5].clone());p=h.clone();pp=h.clone()
+              for _ in range(2048):pp,p,h=p,h,apply(mix(h))
+              burn=metrics(h,p,pp);centers=(h[0]+h[1])/2
+              x=centers[anchor-1].clone();shape=x.shape;n=x.numel()
+              scale=target*n**.5
+              def jvp(v,eps=.001):
+                  v=v.double();length=v.norm()
+                  if float(length)<1e-15:return torch.zeros_like(v)
+                  d=(v/length*scale*eps).reshape(shape).float()
+                  out=apply(torch.stack([x+d,x-d]))
+                  return (out[0]-out[1]).flatten().double()*length/(2*scale*eps)
+              # Matrix-free Arnoldi in a real Krylov subspace, with two-pass reorthogonalization.
+              gen=torch.Generator().manual_seed(173)
+              q=torch.randn(n,generator=gen,dtype=torch.float64);q=q/q.norm()
+              K=32;Q=torch.zeros(n,K+1,dtype=torch.float64);H=torch.zeros(K+1,K,dtype=torch.float64);Q[:,0]=q
+              k=0
+              for j in range(K):
+                  w=jvp(Q[:,j])
+                  for _ in range(2):
+                      coeff=Q[:,:j+1].T@w;H[:j+1,j]+=coeff;w-=Q[:,:j+1]@coeff
+                  H[j+1,j]=w.norm();k=j+1
+                  if float(H[j+1,j])<1e-9:break
+                  Q[:,j+1]=w/H[j+1,j]
+              T=H[:k,:k];basis=Q[:,:k]
+              vals,vecs=torch.linalg.eig(T)
+              near=int(torch.argmin((vals-1/rho).abs()))
+              grow=int(torch.argmax(vals.real))
+              def real_mode(i):
+                  v=basis.to(torch.complex128)@vecs[:,i]
+                  # Rotate complex eigenvector so its dominant component is real.
+                  pivot=v[v.abs().argmax()]
+                  v=(v*torch.exp(-1j*torch.angle(pivot))).real
+                  return v/v.norm().clamp_min(1e-15)
+              # Alternating drive, in a demodulated frame: sum_{j=0}^{31}(rho J)^j J.
+              # Finite horizon avoids singular inverse and exposes non-normal amplification.
+              R=torch.zeros_like(T);term=T.clone()
+              for _ in range(32):R+=term;term=rho*T@term
+              U,S,Vh=torch.linalg.svd(R)
+              response=basis@Vh[0];response=response/response.norm()
+              nearv=real_mode(near);growv=real_mode(grow)
+              directions={'near':nearv,'growth':growv,'response':response}
+              # Match random control amplitude and projection onto the anchor state.
+              mu=x.flatten().double();mu=mu/mu.norm()
+              for label,ref in list(directions.items()):
+                  proj=(mu*ref).sum()
+                  for seed in (271,311):
+                      v=torch.randn(n,generator=torch.Generator().manual_seed(seed),dtype=torch.float64)
+                      v-=mu*(mu*v).sum();v=v/v.norm()
+                      directions[label+'_random'+str(seed)]=proj*mu+(1-proj.square()).clamp_min(0).sqrt()*v
+              def diag(v):
+                  j=jvp(v);j2=jvp(v,.0005)
+                  lam=float(v@j)
+                  return {'J_gain':float(j.norm()),'rayleigh':lam,'real_eigen_residual':float((j-lam*v).norm()),'difference_half_epsilon':float((j-j2).norm()/j.norm().clamp_min(1e-12))}
+              spectrum=[{'real':float(vals[i].real),'imag':float(vals[i].imag),'ritz_residual':float(abs(H[k,k-1]*vecs[-1,i]))} for i in range(k)]
+              local={'anchor_fixed_residual':float(rms(apply(x[None])[0]-x))/target,'krylov_dim':k,'near_index':near,'growth_index':grow,'ritz':spectrum,'projected_response_gain':float(S[0]),'direction_diagnostics':{k:diag(v) for k,v in directions.items()},'direction_cosines':{a:{b:float(v@w) for b,w in directions.items()} for a,v in directions.items()}}
+              N=4;arms={'isolated':(None,0,False),'mean':(None,0,False)}
+              for key in directions:
+                  arms[key+'_high']=(key,.21,False)
+                  if key in ('near','growth','response'):arms[key+'_low']=(key,.05,False)
+              for key in ('response','response_random271','response_random311'):
+                  arms[key+'_kick']=(key,.21,True)
+              keys=list(arms);z=h.repeat(1,len(keys),1,1)
+              for key,block in zip(keys,z.split(N,dim=1)):
+                  d,amp,kick=arms[key]
+                  if kick:
+                      delta=(directions[d]*scale*amp).reshape(shape).float()
+                      block[0]+=delta;block[1]-=delta;block.copy_(norm(block))
+              zp=z.clone();zpp=z.clone();rows=[]
+              def observe(t):
+                  return {'t':t,'arms':{key:metrics(x,y,w) for key,x,y,w in zip(keys,z.split(N,dim=1),zp.split(N,dim=1),zpp.split(N,dim=1))}}
+              rows.append(observe(0))
+              extraction_calls=calls;extraction_items=items
+              for t in range(1,2049):
+                  mixed=mix(z)
+                  if t<=1024:
+                      for key,block in zip(keys,mixed.split(N,dim=1)):
+                          direction,amp,kick=arms[key]
+                          if key=='isolated' or kick:continue
+                          signal=centers
+                          if direction is not None:
+                              delta=(directions[direction]*scale*amp).reshape(shape).float()
+                              signal=centers+(1 if t%2 else -1)*delta
+                          block[0]+=(signal-block[0])*beta
+                  zn=torch.cat([apply(chunk) for chunk in mixed.split(16,dim=1)],dim=1)
+                  zpp,zp,z=zp,z,zn
+                  if t in (1,32,128,512,1024,1025,1152,1536,1792,2048):rows.append(observe(t))
+              last=rows[-1];mid=rows[-2];results=[]
+              for j in range(N):
+                  flags={key:cycle(last['arms'][key],j) and cycle(mid['arms'][key],j) for key in keys}
+                  results.append({'target':j+1,'local':j==anchor-1,'eligible':burn['contrast'][j]<.001 and burn['step'][j]<.001,'persistent':flags,'metrics':{key:{m:v[j] for m,v in last['arms'][key].items()} for key in keys}})
+              out={'model':name,'revision':model.config._commit_hash,'anchor':anchor,'beta':beta,'burn':burn,'local':local,'results':results,'rows':rows,'extraction_calls_including_burn':extraction_calls,'extraction_items_including_burn':extraction_items,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_mode_spectrum.json','w') as f:json.dump(out,f,indent=2)
+              torch.save({'directions':directions,'anchor_state':x,'target_rms':target,'ritz':spectrum},'qwen_mode_vectors.pt')
+              print('SUMMARY',json.dumps({k:v for k,v in out.items() if k!='rows'}),flush=True)
+          run()
+          PY
+          python spectrum.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mode-spectrum-${{ matrix.anchor }}-${{ matrix.beta }}
+          path: |
+            qwen_mode_spectrum.json
+            qwen_mode_vectors.pt
