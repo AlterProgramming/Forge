@@ -1,0 +1,166 @@
+name: Qwen latent oscillatory interference
+on:
+  push:
+    branches: [research/qwen-cycle-interference-20261214]
+jobs:
+  interference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sources: ['0-1','0-2','1-2']
+        beta: ['0.05','0.10']
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Matched mean, amplitude, direction and frequency
+        env:
+          SOURCES: ${{ matrix.sources }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > interference.py <<'PY'
+          import os,json,time,math,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(name)
+          alpha=.99;beta=float(os.environ['BETA']);ix=list(map(int,os.environ['SOURCES'].split('-')))
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten().tolist()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def metrics(s,p,pp):return {'step':joint(s-p),'lag2':joint(s-pp),'contrast':contrast(s)}
+              def cycle(m,i):return m['step'][i]>.1 and m['contrast'][i]>.1 and m['lag2'][i]<.001
+              def phase(x,y,yp):return [min(a,b) for a,b in zip(joint(x-y),joint(x-yp))]
+              def amp(x):return float(rms(x))/target
+              def cosine(x,y):return float(torch.nn.functional.cosine_similarity(x.flatten(),y.flatten(),dim=0))
+              def rescale(x,a):return x*(a*target/rms(x).clamp_min(1e-12))
+              h=norm(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,apply(mix(h))
+              burn=metrics(h,p,pp)
+              # Same source acquisition history as the preceding joint-induction study.
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone()
+              dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  s,dn,sr,dr=z.split(8,dim=1)
+                  dpp,dp,d=dp,d,dn
+              acquired=metrics(d,dp,dpp)
+              acquired_idx=[0,2,3];sources=[acquired_idx[i] for i in ix]
+              a=d[:,sources].clone();ap=dp[:,sources].clone()
+              mA=(a[0,0]+ap[0,0])/2;mB=(a[0,1]+ap[0,1])/2
+              dA=(a[0,0]-ap[0,0])/2;dB=(a[0,1]-ap[0,1])/2
+              m=(mA+mB)/2;plus=(dA+dB)/2;minus=(dA-dB)/2
+              low=min(amp(plus),amp(minus));high=max(amp(plus),amp(minus))
+              if low<1e-10:raise RuntimeError('Degenerate alternating component')
+              # Random directions match RMS and projection onto the fixed mean.
+              def random_direction(ref,seed):
+                  mf=m.flatten();mu=mf/mf.norm().clamp_min(1e-12)
+                  r=ref.flatten();proj=(r*mu).sum()
+                  orth=(r-proj*mu).norm()
+                  g=torch.Generator().manual_seed(seed)
+                  v=torch.randn(r.shape,generator=g);v=v-(v*mu).sum()*mu
+                  v=v/v.norm().clamp_min(1e-12)
+                  return (proj*mu+orth*v).reshape_as(ref)
+              ph=rescale(plus,high);mh=rescale(minus,high)
+              # arm definition: constant center, alternating displacement, period, onset sign.
+              arms={
+                  'isolated':None,
+                  'mean':(m,torch.zeros_like(m),2,1),
+                  'plus_native':(m,plus,2,1),
+                  'minus_native':(m,minus,2,1),
+                  'plus_low':(m,rescale(plus,low),2,1),
+                  'minus_low':(m,rescale(minus,low),2,1),
+                  'plus_mid':(m,rescale(plus,(low+high)/2),2,1),
+                  'minus_mid':(m,rescale(minus,(low+high)/2),2,1),
+                  'plus_high':(m,ph,2,1),
+                  'minus_high':(m,mh,2,1),
+                  'A_high':(m,rescale(dA,high),2,1),
+                  'B_high':(m,rescale(dB,high),2,1),
+                  'plus_random1_high':(m,random_direction(ph,173),2,1),
+                  'plus_random2_high':(m,random_direction(ph,271),2,1),
+                  'minus_random1_high':(m,random_direction(mh,173),2,1),
+                  'minus_random2_high':(m,random_direction(mh,271),2,1),
+                  'plus_flip_high':(m,ph,2,-1),
+                  'minus_flip_high':(m,mh,2,-1),
+                  'plus_period4_high':(m,ph,4,1),
+                  'minus_period4_high':(m,mh,4,1),
+                  'plus_period8_high':(m,ph,8,1),
+                  'minus_period8_high':(m,mh,8,1),
+                  'plus_random_timing':(m,ph,0,1),
+                  'minus_random_timing':(m,mh,0,1),
+                  'plus_zero_mean_high':(torch.zeros_like(m),ph,2,1),
+                  'minus_zero_mean_high':(torch.zeros_like(m),mh,2,1),
+              }
+              # Balanced randomized signs, same number of positive and negative ticks.
+              g=torch.Generator().manual_seed(311)
+              random_signs=(torch.randperm(1024,generator=g)<512).int()*2-1
+              keys=list(arms);N=4;idx=[1,2,3,4];base=h[:,idx].clone()
+              geometry={'A_rms':amp(dA),'B_rms':amp(dB),'mean_rms':amp(m),'plus_rms':amp(plus),'minus_rms':amp(minus),'low':low,'high':high,'source_delta_cosine':cosine(dA,dB),'plus_minus_cosine':cosine(plus,minus),'plus_mean_cosine':cosine(plus,m),'minus_mean_cosine':cosine(minus,m),'energy_identity_residual':amp(plus)**2+amp(minus)**2-(amp(dA)**2+amp(dB)**2)/2}
+              arm_geometry={k:None if v is None else {'mean_rms':amp(v[0]),'delta_rms':amp(v[1]),'plus_phase_signal_rms':amp(v[0]+v[1]),'minus_phase_signal_rms':amp(v[0]-v[1]),'delta_mean_cosine':cosine(v[1],v[0]),'period':v[2],'onset':v[3]} for k,v in arms.items()}
+              # Batch chunks cap peak attention/FFN memory while retaining all matched controls.
+              z=base.repeat(1,len(keys),1,1);zp=z.clone();zpp=z.clone()
+              row_history=[];dose_sum={k:torch.zeros(N,dtype=torch.float64) for k in keys}
+              def observe(t):
+                  return {'t':t,'arms':{k:metrics(x,y,w) for k,x,y,w in zip(keys,z.split(N,dim=1),zp.split(N,dim=1),zpp.split(N,dim=1))}}
+              row_history.append(observe(0))
+              for t in range(1,2049):
+                  mixed=mix(z)
+                  if t<=1024:
+                      for k,x in zip(keys,mixed.split(N,dim=1)):
+                          v=arms[k]
+                          if v is None:continue
+                          center,delta,period,onset=v
+                          sign=int(random_signs[t-1]) if period==0 else onset*(1 if ((t-1)%(period))<period//2 else -1)
+                          signal=center+sign*delta
+                          diff=beta*(signal-x[0])
+                          dose_sum[k]+=(rms(diff).flatten().double()/target).square()
+                          x[0]+=diff
+                  zn=torch.cat([apply(chunk) for chunk in mixed.split(16,dim=1)],dim=1)
+                  zpp,zp,z=zp,z,zn
+                  if t in (1,32,128,512,1024,1025,1152,1536,1792,2048):row_history.append(observe(t))
+              last=row_history[-1];mid=row_history[-2]
+              results=[]
+              final=dict(zip(keys,z.split(N,dim=1)));prior=dict(zip(keys,zp.split(N,dim=1)))
+              for j,dst in enumerate(idx):
+                  eligible=all(cycle(acquired,i) for i in sources) and burn['contrast'][dst]<.001 and burn['step'][dst]<.001
+                  flags={k:cycle(last['arms'][k],j) and cycle(mid['arms'][k],j) for k in keys}
+                  res={'target':dst+1,'eligible':eligible,'persistent':flags,'metrics':{k:{m:v[j] for m,v in last['arms'][k].items()} for k in keys},'plus_minus_high_orbit_distance':phase(final['plus_high'],final['minus_high'],prior['minus_high'])[j],'native_orbit_distance':phase(final['plus_native'],final['minus_native'],prior['minus_native'])[j],'actual_injection_rms':{k:float((v[j]/1024).sqrt()) for k,v in dose_sum.items()}}
+                  results.append(res)
+              out={'model':name,'revision':model.config._commit_hash,'sources':sources,'beta':beta,'geometry':geometry,'arm_geometry':arm_geometry,'source_eligible':[cycle(acquired,i) for i in sources],'burn':burn,'acquired':acquired,'results':results,'rows':row_history,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_interference.json','w') as f:json.dump(out,f,indent=2)
+              print('SUMMARY',json.dumps({k:v for k,v in out.items() if k!='rows'}),flush=True)
+          run()
+          PY
+          python interference.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: interference-${{ matrix.sources }}-${{ matrix.beta }}
+          path: qwen_interference.json
