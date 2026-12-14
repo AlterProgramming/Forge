@@ -1,0 +1,122 @@
+name: Frozen Qwen exchange functional sweep
+on:
+  push:
+    branches: [research/qwen-exchange-functional-20261214]
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        alpha: ['0', '0.01', '0.05', '0.15', '0.34', '0.50', '0.66', '0.90', '1.0']
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+      ALPHA: ${{ matrix.alpha }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3 accelerate safetensors
+      - name: Matched functional and swap controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > exchange.py <<'PY'
+          import json, math, time, os
+          import torch
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          torch.set_num_threads(4)
+          torch.manual_seed(42)
+          alpha=float(os.environ["ALPHA"])
+          name="Qwen/Qwen3-0.6B"
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation="eager").eval().requires_grad_(False)
+          tok=AutoTokenizer.from_pretrained(name)
+          def enc(s): return tok(s,add_special_tokens=False).input_ids
+          def one(s):
+              ids=enc(str(s))
+              assert len(ids)==1,(s,ids)
+              return ids
+          def prompt(a,b): return enc("A = ")+one(a)+enc("\nB = ")+one(b)+enc("\nA + B =")
+          pairs=[(a,b) for a in (1,2,3,4) for b in (1,2)]
+          N=len(pairs)
+          # Wrong donor is a matched permutation of the same digit set.
+          wrong=[((a+1)%4+1,b) for a,b in pairs]
+          ids=torch.tensor([prompt(a,"?") for a,b in pairs+wrong]+[prompt("?",b) for a,b in pairs+pairs])
+          oracle_ids=torch.tensor([prompt(a,b) for a,b in pairs])
+          digits={str(i): sorted(set(enc(str(i))[-1:] + enc(" "+str(i))[-1:])) for i in range(1,9)}
+          def digitmass(p,d): return float(p[digits[str(d)]].sum())
+          def score(p,truth,alternative):
+              v=digitmass(p,truth);w=digitmass(p,alternative)
+              return dict(prob=v,wrong_prob=w,log_margin=math.log(max(v,1e-30))-math.log(max(w,1e-30)),top_digit=max(digits,key=lambda d:digitmass(p,d)))
+          @torch.inference_mode()
+          def main():
+              t0=time.perf_counter()
+              core=model.model
+              layer=core.layers[14]
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float()
+              h=h.reshape(2,2*N,h.shape[-2],h.shape[-1])
+              B,T,D=h.shape[1:]
+              pos=torch.arange(T).unsqueeze(0).expand(2*B,-1)
+              mask=torch.full((2*B,1,T,T),float("-inf")).triu(1)
+              pe=core.rotary_emb(h.reshape(2*B,T,D),pos)
+              target=h.square().mean().sqrt()
+              def norm(x): return x*target/x.square().mean(dim=(-2,-1),keepdim=True).sqrt().clamp_min(1e-12)
+              h=norm(h)
+              def apply(x):
+                  y=layer(x.reshape(2*B,T,D),attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm((y[0] if isinstance(y,tuple) else y).reshape(2,B,T,D))
+              def read(x):
+                  def inject(mod,args,kwargs):
+                      v=x.reshape(2*B,T,D)
+                      if args:return (v,*args[1:]),kwargs
+                      return args,{**kwargs,"hidden_states":v}
+                  hook=layer.register_forward_pre_hook(inject,with_kwargs=True)
+                  try: return model(ids,use_cache=False).logits[:,-1,:].float().softmax(-1).reshape(2,B,-1)
+                  finally:hook.remove()
+              oracle=model(oracle_ids,use_cache=False).logits[:,-1,:].float().softmax(-1)
+              oracle_rows=[score(oracle[i],a+b,wrong[i][0]+b) for i,(a,b) in enumerate(pairs)]
+              print("ORACLE",json.dumps(oracle_rows),flush=True)
+              s=h.clone(); isolated=h.clone(); prev=s.clone(); older=s.clone()
+              records=[]
+              for t in range(65):
+                  if t:
+                      older,prev=prev,s
+                      s=apply((1-alpha)*s+alpha*s.flip(0))
+                      isolated=apply(isolated)
+                  if t not in (0,1,2,4,8,16,32,64):continue
+                  expected=isolated.flip(0) if t%2 else isolated
+                  swap_error=float((s-expected).abs().max())
+                  if alpha==1:assert swap_error<1e-4,swap_error
+                  if alpha==0:assert float((s-isolated).abs().max())<1e-4
+                  if alpha==.5 and t:assert float((s[0]-s[1]).abs().max())<1e-4
+                  p=read(s); q=read(isolated)
+                  rows=[]
+                  for i,(a,b) in enumerate(pairs):
+                      y=a+b;w=wrong[i][0]+b
+                      rows.append(dict(a=a,b=b,wrong_a=wrong[i][0],target=y,correct_donor=score(p[1,i],y,w),wrong_donor=score(p[1,N+i],y,w),isolated=score(q[1,i],y,w),donor_copy_probability=digitmass(p[1,i],a),receiver_copy_probability=digitmass(p[1,i],b)))
+                  out=dict(tick=t,contrast=float((s[0]-s[1]).square().mean().sqrt()/target),step=float((s-prev).square().mean().sqrt()/target),lag2=float((s-older).square().mean().sqrt()/target),swap_error=swap_error,correct=sum(r["correct_donor"]["top_digit"]==str(r["target"]) for r in rows),wrong=sum(r["wrong_donor"]["top_digit"]==str(r["target"]) for r in rows),isolated=sum(r["isolated"]["top_digit"]==str(r["target"]) for r in rows),mean_p_gain=sum(r["correct_donor"]["prob"]-r["isolated"]["prob"] for r in rows)/N,mean_content_effect=sum(r["correct_donor"]["log_margin"]-r["wrong_donor"]["log_margin"] for r in rows)/N,rows=rows)
+                  records.append(out)
+                  print("EXCHANGE",json.dumps({k:v for k,v in out.items() if k!="rows"}),flush=True)
+                  with open("exchange_report.json","w") as f:json.dump(dict(alpha=alpha,model=name,revision=model.config._commit_hash,layer=14,oracle=oracle_rows,pairs=pairs,records=records,seconds=time.perf_counter()-t0,limitations=["two same-backbone regions, not heterogeneous six-region system","synthetic complementary text inputs, not naturally learned communication","per-region RMS normalization from previous stability experiment","digit-restricted argmax is not unrestricted generation","no training, no target-guided perturbations"]),f,indent=2,allow_nan=False)
+          main()
+          PY
+          python -m py_compile exchange.py
+          python -u exchange.py | tee exchange.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exchange-functional-${{ matrix.alpha }}
+          path: |
+            exchange_report.json
+            exchange.log
+          if-no-files-found: warn
+          retention-days: 30
