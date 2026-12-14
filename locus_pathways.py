@@ -30,7 +30,7 @@ def once(a,b):
     code=code.replace(a,b)
 once('@njit(cache=True)\ndef forward(', '@njit(cache=True)\ndef probe(')
 once('initial_memory,initial_mailbox):','initial_memory,initial_mailbox,mode,donor,region,impulse,at,xcf,until,links,baseS,baseH,baseC):')
-once('inp[10:34]=public.reshape(24)/f(4);','inp[10:34]=public.reshape(24)/f(4) if mode!=1 and mode!=3 else np.zeros(24,np.float32);\n            if mode==18:inp[10:34]=baseS[t+32].reshape(24)/f(4);')
+once('inp[10:34]=public.reshape(24)/f(4);','inp[10:34]=public.reshape(24)/f(4) if mode!=1 and mode!=3 else np.zeros(24,np.float32);\n            if mode==18:inp[10:34]=baseS[t+32].reshape(24)/f(4)\n            ')
 once('z[22:26]=remote[t,r,choice]','''z[22:26]=remote[t,r,choice]
             if mode==16 or mode==17 or mode==18:
                 # Clamp the external-input channel to each recipient's original trace.
