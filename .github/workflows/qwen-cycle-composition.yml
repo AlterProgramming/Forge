@@ -1,0 +1,134 @@
+name: Qwen periodic process composition
+on:
+  push:
+    branches: [research/qwen-cycle-composition-20261214]
+jobs:
+  composition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: isolated, beta: '0.0'}
+          - {mode: live, beta: '0.01'}
+          - {mode: live, beta: '0.05'}
+          - {mode: live, beta: '0.2'}
+          - {mode: mean, beta: '0.05'}
+          - {mode: shuffled, beta: '0.05'}
+          - {mode: frozen, beta: '0.05'}
+          - {mode: reciprocal, beta: '0.05'}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Establish, couple, disconnect
+        env:
+          MODE: ${{ matrix.mode }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > composition.py <<'PY'
+          import os,json,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(name)
+          mode=os.environ['MODE'];beta=float(os.environ['BETA']);alpha=.99
+          texts=[
+            'The river flows through the valley.',
+            'A theorem follows from its assumptions.',
+            'The morning train arrived at the station.',
+            'A painter mixed several colors on the palette.',
+            'The prime numbers form an infinite sequence.',
+            'The garden was filled with flowering plants.',
+            'The cat slept beside the window.',
+            'Seven plus five is twelve.',
+            'The evening sky slowly became darker.',
+            'A musician practiced the melody on the piano.',
+            'The satellite completed another orbit around Earth.',
+            'The librarian placed the books on the shelf.'
+          ]
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def stat(x):return (rms(x)/target).flatten().tolist()
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def apply(x):
+                  shape=x.shape; x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def mix(s):return (1-alpha)*s+alpha*s.flip(0)
+              def advance(s):return apply(mix(s))
+              def measures(s,p,pp):
+                  return {'step':joint(s-p),'lag2':joint(s-pp),'contrast':stat(s[0]-s[1])}
+              def is_cycle(m,i):return m['step'][i]>.1 and m['contrast'][i]>.1 and m['lag2'][i]<.001
+              h=norm(h);p=h.clone();pp=h.clone()
+              for t in range(1,1025):
+                  hnew=advance(h);pp,p,h=p,h,hnew
+              burn=measures(h,p,pp)
+              # Each of the two previously periodic sources is paired with four synchronized targets.
+              srcidx=[0]*4+[5]*4;dstidx=[1,2,3,4]*2
+              s=h[:,srcidx].clone();d=h[:,dstidx].clone()
+              sp=p[:,srcidx].clone();dp=p[:,dstidx].clone()
+              spp=pp[:,srcidx].clone();dpp=pp[:,dstidx].clone()
+              sr=s.clone();dr=d.clone();srp=sp.clone();drp=dp.clone()
+              frozen=s[0].clone()
+              g=torch.Generator().manual_seed(173)
+              rows=[]
+              def record(t):
+                  sm=measures(s,sp,spp);dm=measures(d,dp,dpp)
+                  sd=joint(s-sr);sd1=joint(s-srp)
+                  dd=joint(d-dr);dd1=joint(d-drp)
+                  # Compare destination to the original source, allowing either cycle phase.
+                  copy=minzip(joint(d-sr),joint(d-srp))
+                  return {'t':t,'source':sm,'destination':dm,'source_phase_error':minzip(sd,sd1),'source_direct_error':sd,'destination_sham_error':minzip(dd,dd1),'destination_source_error':copy}
+              def minzip(a,b):return [min(x,y) for x,y in zip(a,b)]
+              rows.append(record(0))
+              for t in range(1,2049):
+                  si=mix(s);di=mix(d)
+                  if t<=1024 and mode!='isolated':
+                      if mode=='mean':signal=(s[0]+sp[0])/2
+                      elif mode=='frozen':signal=frozen
+                      elif mode=='shuffled':
+                          choose=torch.rand((s.shape[1],1,1),generator=g)<.5
+                          signal=torch.where(choose,s[0],sp[0])
+                      else:signal=s[0]
+                      di[0]=(1-beta)*di[0]+beta*signal
+                      if mode=='reciprocal':si[0]=(1-beta)*si[0]+beta*d[0]
+                  # Every arm, including both shams, has the same number of neural evaluations.
+                  z=apply(torch.cat([si,di,mix(sr),mix(dr)],dim=1))
+                  sn,dn,srn,drn=z.split(len(srcidx),dim=1)
+                  spp,sp,s=sp,s,sn;dpp,dp,d=dp,d,dn
+                  srp,sr=sr,srn;drp,dr=dr,drn
+                  if t in (1,2,8,32,128,256,512,768,1024,1025,1032,1056,1152,1280,1536,1792,2048):
+                      rows.append(record(t))
+              last=rows[-1];connected=next(r for r in rows if r['t']==1024)
+              mid=next(r for r in rows if r['t']==1792)
+              results=[]
+              for i,(src,dst) in enumerate(zip(srcidx,dstidx)):
+                  eligible=is_cycle(burn,src) and burn['contrast'][dst]<.001 and burn['step'][dst]<.001
+                  result={'source_pair':src+1,'destination_pair':dst+1,'eligible':eligible,'during_cycle':is_cycle(connected['destination'],i),'after_cycle':is_cycle(last['destination'],i),'persistent_cycle':is_cycle(last['destination'],i) and is_cycle(mid['destination'],i),'source_preserved':last['source_phase_error'][i]<.01 and connected['source_phase_error'][i]<.01 and is_cycle(last['source'],i),'source_error_during':connected['source_phase_error'][i],'source_error_after':last['source_phase_error'][i],'destination_error_vs_sham':last['destination_sham_error'][i],'destination_error_vs_source':last['destination_source_error'][i],'destination_contrast_after':last['destination']['contrast'][i],'destination_step_after':last['destination']['step'][i],'destination_lag2_after':last['destination']['lag2'][i]}
+                  results.append(result)
+              out={'mode':mode,'beta':beta,'model':name,'revision':model.config._commit_hash,'ids':ids.tolist(),'target_rms':target,'burn':burn,'rows':rows,'results':results}
+              with open('qwen_cycle_composition.json','w') as f:json.dump(out,f,indent=2)
+              print('SUMMARY',json.dumps({'mode':mode,'beta':beta,'burn':burn,'results':results}),flush=True)
+              for r in rows:print('TRACE',json.dumps(r),flush=True)
+          run()
+          PY
+          python composition.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: composition-${{ matrix.mode }}-${{ matrix.beta }}
+          path: qwen_cycle_composition.json
