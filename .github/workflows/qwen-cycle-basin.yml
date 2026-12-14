@@ -1,0 +1,138 @@
+name: Qwen cycle basin
+on:
+  push:
+    branches: [research/qwen-cycle-basin-20261214]
+jobs:
+  basin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {kind: identical, alpha: '0.90'}
+          - {kind: identical, alpha: '0.97'}
+          - {kind: identical, alpha: '0.99'}
+          - {kind: identical, alpha: '0.995'}
+          - {kind: identical, alpha: '1.0'}
+          - {kind: different, alpha: '0.99'}
+          - {kind: identity, alpha: '0.99'}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Per-pair recovery and phase
+        env:
+          KIND: ${{ matrix.kind }}
+          ALPHA: ${{ matrix.alpha }}
+        run: |
+          cat > basin.py <<'PY'
+          import os,json,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          model_name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(model_name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(model_name)
+          kind=os.environ['KIND']; alpha=float(os.environ['ALPHA'])
+          pairs={'identical':(14,14),'different':(14,15),'identity':(None,None)}
+          pair=pairs[kind]
+          texts=[
+            'The river flows through the valley.',
+            'A theorem follows from its assumptions.',
+            'The morning train arrived at the station.',
+            'A painter mixed several colors on the palette.',
+            'The prime numbers form an infinite sequence.',
+            'The garden was filled with flowering plants.',
+            'The cat slept beside the window.',
+            'Seven plus five is twelve.',
+            'The evening sky slowly became darker.',
+            'A musician practiced the melody on the piano.',
+            'The satellite completed another orbit around Earth.',
+            'The librarian placed the books on the shelf.'
+          ]
+          N=len(texts)//2
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              tokens=[tok(t).input_ids for t in texts]
+              assert min(map(len,tokens))>=6
+              ids=torch.tensor([x[:6] for x in tokens])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,N,6,-1)
+              # Preserve the RMS scale of the previous two-pair experiment.
+              target=float(h[:, :2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def stat(x):return (rms(x)/target).flatten().tolist()
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def apply(i,x):
+                  if i is None:return x
+                  B,T,D=x.shape
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[i](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return y[0] if isinstance(y,tuple) else y
+              def advance(s):
+                  a,b=s
+                  if pair[0]==pair[1]:
+                      both=torch.cat([(1-alpha)*a+alpha*b,(1-alpha)*b+alpha*a],dim=0)
+                      return norm(apply(pair[0],both)).reshape_as(s)
+                  return torch.stack([norm(apply(pair[0],(1-alpha)*a+alpha*b)),norm(apply(pair[1],(1-alpha)*b+alpha*a))])
+              s=norm(h); prev=s.clone();older=s.clone();pre=[]
+              def measure(t,s,prev,older):
+                  return {'t':t,'step':joint(s-prev),'lag2':joint(s-older),'contrast':stat(s[0]-s[1])}
+              for t in range(1,1025):
+                  s=advance(s)
+                  if t in (32,128,256,512,768,1024):pre.append(measure(t,s,prev,older))
+                  older,prev=prev,s
+              # At burn-in completion, keep the true prior tick for phase comparison.
+              prior=older.clone()
+              a,b=s
+              aa=a.flatten(1);bb=b.flatten(1)
+              q1=aa/aa.norm(dim=1,keepdim=True).clamp_min(1e-12)
+              r=bb-(bb*q1).sum(1,keepdim=True)*q1
+              q2=r/r.norm(dim=1,keepdim=True).clamp_min(1e-12)
+              branches=[s.clone()];labels=[]
+              for seed in (43,71):
+                  n=torch.randn(aa.shape,generator=torch.Generator().manual_seed(seed))
+                  n=n-(n*q1).sum(1,keepdim=True)*q1-(n*q2).sum(1,keepdim=True)*q2
+                  n=norm(n.reshape_as(a))
+                  for amp in (.1,.5):
+                      for mode,sign in [('common',1),('differential',-1),('single',0)]:
+                          branches.append(norm(s+amp*torch.stack([n,sign*n])))
+                          labels.append(f'{seed}_{amp}_{mode}')
+              z=torch.cat(branches,dim=1); prevz=z.clone();olderz=z.clone(); rows=[]
+              def observe(t,z,prevz,olderz,prior):
+                  base,*others=z.split(N,dim=1)
+                  result={'t':t,'reference_contrast':stat(base[0]-base[1]),'branches':{}}
+                  for k,p in zip(labels,others):
+                      da,db=p-base
+                      direct=joint(p-base); phase=joint(p-prior)
+                      result['branches'][k]={'direct':direct,'lag1_phase':phase,'phase_min':[min(i,j) for i,j in zip(direct,phase)],'relation_vector_error':stat(da-db),'contrast':stat(p[0]-p[1])}
+                  if t>1:
+                      result['step']=joint(z-prevz)
+                      result['lag2']=joint(z-olderz)
+                  return result
+              rows.append(observe(0,z,prevz,olderz,prior))
+              for t in range(1,1025):
+                  prior=z[:,:N].clone()
+                  z=advance(z)
+                  if t in (1,2,4,8,16,32,64,128,256,512,768,1024):rows.append(observe(t,z,prevz,olderz,prior))
+                  olderz,prevz=prevz,z
+              end=pre[-1]
+              classifications=['period2_candidate' if c>.1 and st>.1 and lag<.001 else 'synchronized' if c<.001 else 'other' for c,st,lag in zip(end['contrast'],end['step'],end['lag2'])]
+              out={'kind':kind,'alpha':alpha,'model':model_name,'revision':model.config._commit_hash,'target_rms':target,'texts':texts,'token_ids':ids.tolist(),'pre':pre,'classification':classifications,'recovery':rows}
+              with open('qwen_cycle_basin.json','w') as f:json.dump(out,f,indent=2)
+              print('PRE',json.dumps({'kind':kind,'alpha':alpha,'pre':pre,'classification':classifications}),flush=True)
+              for idx,cls in enumerate(classifications):
+                  print('PAIR',json.dumps({'pair':idx,'class':cls,'rows':[{'t':row['t'],'contrast':row['reference_contrast'][idx],'branches':{k:{metric:v[idx] for metric,v in b.items()} for k,b in row['branches'].items()}} for row in rows]}),flush=True)
+          run()
+          PY
+          python basin.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cycle-basin-${{ matrix.kind }}-${{ matrix.alpha }}
+          path: qwen_cycle_basin.json
