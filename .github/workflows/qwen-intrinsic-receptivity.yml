@@ -1,0 +1,190 @@
+name: Qwen intrinsic state-dependent receptivity
+on:
+  push:
+    branches: [research/qwen-intrinsic-receptivity-20261214]
+jobs:
+  receptivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        destination: ['1','2','3','4']
+        beta: ['0.05','0.10']
+    env:
+      HF_HUB_DISABLE_XET: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: qwen3-06b-c1899de-hub-v1
+      - name: State-conditioned impulse responses with fixed messages
+        env:
+          DEST: ${{ matrix.destination }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > receptivity.py <<'PY'
+          import os,json,time,itertools,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B';revision='c1899de289a04d12100db370d81485cdf75e47ca'
+          for attempt in range(4):
+              try:
+                  model=AutoModelForCausalLM.from_pretrained(name,revision=revision,torch_dtype=torch.float32,attn_implementation='eager').eval()
+                  tok=AutoTokenizer.from_pretrained(name,revision=revision)
+                  break
+              except OSError:
+                  if attempt==3:raise
+                  time.sleep(30*(attempt+1))
+          alpha=.99;beta=float(os.environ['BETA']);dest=int(os.environ['DEST'])
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return x.square().mean(dim=(0,2,3)).sqrt()/target
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def batch(x):return torch.cat([apply(c) for c in x.split(16,dim=1)],dim=1)
+              def free(x):return batch(mix(x))
+              def metrics(x,p,pp):return {'step':joint(x-p),'lag2':joint(x-pp),'contrast':contrast(x)}
+              def cycle(m):return (m['step']>.1)&(m['contrast']>.1)&(m['lag2']<.001)
+              def unit(x):return x*target/rms(x).clamp_min(1e-12)
+              def cosine(x,y):return float(torch.nn.functional.cosine_similarity(x.flatten(),y.flatten(),dim=0))
+              h=norm(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,free(h)
+              burn=metrics(h,p,pp)
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone()
+              dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  s,dn,sr,dr=z.split(8,dim=1);dpp,dp,d=dp,d,dn
+              acquired=cycle(metrics(d,dp,dpp))
+              a,b=d[0,2],d[0,3];ap,bp=dp[0,2],dp[0,3]
+              mean=(a+ap+b+bp)/4;plus=(a-ap+b-bp)/4;minus=(a-ap-b+bp)/4
+              # Fixed stimulus directions across ALL receiver states in this job.
+              directions={'plus':unit(plus),'minus':unit(minus)}
+              for seed in (173,271):
+                  g=torch.Generator().manual_seed(seed)
+                  directions['random'+str(seed)]=unit(torch.randn(plus.shape,generator=g))
+              direction_cosines={k:{j:cosine(x,y) for j,y in directions.items()} for k,x in directions.items()}
+              # Prepare receivers by three histories, with matched weights, time and destination.
+              histories=['rhythm','mean','isolated'];z=h[:,dest:dest+1].repeat(1,3,1,1)
+              snapshots=[('initial',0,z[:,0:1].clone())]
+              times=[8,16,32,64,128]
+              requested=set(times+[t+1 for t in times])
+              for t in range(1,130):
+                  q=mix(z)
+                  q[0,0]+=beta*(mean+(1 if t%2 else -1)*plus-q[0,0])
+                  q[0,1]+=beta*(mean-q[0,1])
+                  z=apply(q)
+                  if t in requested:
+                      for j,hist in enumerate(histories):
+                          if hist=='isolated' and t%2:continue
+                          snapshots.append((hist,t,z[:,j:j+1].clone()))
+              # A single additive pulse after mixing, before block and RMS normalization.
+              # There is no state-dependent acceptance rule; all pulses are delivered.
+              arms=[('sham',0.,0)]+[(k,e,s) for k in directions for e in (.01,.05) for s in (-1,1)]
+              M=len(arms);N=len(snapshots);L=M*N
+              q=torch.cat([mix(x).repeat(1,M,1,1) for _,_,x in snapshots],dim=1)
+              for j in range(N):
+                  for i,(k,e,s) in enumerate(arms):
+                      if k!='sham':q[0,j*M+i]+=e*s*directions[k]
+              # All perturbations have identical nominal pre-normalization RMS at each dose.
+              z=batch(q);zp=z.clone();zpp=z.clone()
+              horizons=[1,2,4,8,16,32,64,128,256,512,768,1024]
+              records=[];mid=None
+              for t in range(1,1025):
+                  if t>1:
+                      zn=free(z);zpp,zp,z=zp,z,zn
+                  if t not in horizons:continue
+                  met=metrics(z,zp,zpp)
+                  if t==768:mid=cycle(met)
+                  for j,(hist,cutoff,x) in enumerate(snapshots):
+                      i=j*M
+                      base=z[:,i:i+1];block=z[:,i:i+M]
+                      raw=joint(block-base)
+                      # Quotient by swapping identical region labels; not a semantic metric.
+                      quotient=torch.minimum(raw,joint(block-base.flip(0)))
+                      # Separate common displacement from differential displacement.
+                      diff=block-base
+                      common=(rms((diff[0]+diff[1])/2)/target).flatten()
+                      differential=(rms((diff[0]-diff[1])/2)/target).flatten()
+                      row={'history':hist,'cutoff':cutoff,'horizon':t,'initial_contrast':float(contrast(x)[0]),'sham_contrast':float(met['contrast'][i]),'responses':[]}
+                      for k,(direction,e,sign) in enumerate(arms):
+                          idx=i+k
+                          row['responses'].append({'direction':direction,'dose':e,'sign':sign,'raw':float(raw[k]),'quotient':float(quotient[k]),'common':float(common[k]),'differential':float(differential[k]),'contrast':float(met['contrast'][idx]),'lag2':float(met['lag2'][idx]),'persistent':bool(mid[idx] and cycle(met)[idx]) if t==1024 else None})
+                      records.append(row)
+              # Predeclared selectivity criterion: both polarities independently prefer
+              # one fixed direction by 2x in phase-quotiented displacement, with a
+              # winning response >= .01 reference RMS. Require agreement across doses.
+              profiles=[]
+              for row in records:
+                  lookup={(x['direction'],x['dose'],x['sign']):x for x in row['responses']}
+                  votes=[];ratios=[]
+                  for e in (.01,.05):
+                      for sign in (-1,1):
+                          A=lookup['plus',e,sign]['quotient'];B=lookup['minus',e,sign]['quotient']
+                          votes.append(1 if A>=.01 and A>=2*max(B,1e-12) else -1 if B>=.01 and B>=2*max(A,1e-12) else 0)
+                          ratios.append(A/max(B,1e-12))
+                  pref=votes[0] if all(v==votes[0] for v in votes) else 0
+                  profiles.append({'history':row['history'],'cutoff':row['cutoff'],'horizon':row['horizon'],'preference':pref,'ratios':ratios,'votes':votes})
+              # Robust parity control: same preference on consecutive snapshots.
+              table={(x['history'],x['cutoff'],x['horizon']):x['preference'] for x in profiles}
+              robust=[]
+              for hist in ('rhythm','mean'):
+                  for H in horizons:
+                      for t in times:
+                          v=table[hist,t,H]
+                          if v and v==table[hist,t+1,H]:robust.append({'history':hist,'cutoff':t,'horizon':H,'preference':v})
+              reversal=[]
+              for hist in ('rhythm','mean'):
+                  for H in horizons:
+                      seq=[x for x in robust if x['history']==hist and x['horizon']==H]
+                      for x,y in itertools.combinations(seq,2):
+                          if x['preference']==-y['preference']:reversal.append({'history':hist,'horizon':H,'first':x['cutoff'],'second':y['cutoff'],'first_preference':x['preference']})
+              # Same-time history comparisons are kept separate from within-history reversals.
+              history_reversals=[]
+              for t in times:
+                  for H in horizons:
+                      v=table['rhythm',t,H];w=table['mean',t,H]
+                      if v and v==-w and v==table['rhythm',t+1,H] and w==table['mean',t+1,H]:
+                          history_reversals.append({'cutoff':t,'horizon':H,'rhythm_preference':v})
+              out={'model':name,'revision':revision,'destination':dest,'beta':beta,'source_eligible':[bool(acquired[i]) for i in (2,3)],'target_eligible':bool(burn['contrast'][dest]<.001 and burn['step'][dest]<.001),'direction_cosines':direction_cosines,'snapshots':N,'arms_per_snapshot':M,'trajectories':L,'records':records,'profiles':profiles,'robust_preferences':robust,'within_history_reversals':reversal,'matched_time_history_reversals':history_reversals,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_intrinsic_receptivity.json','w') as f:json.dump(out,f,indent=2)
+              # Compact summaries; exact individual signed responses retained in artifact.
+              print('SUMMARY',json.dumps({k:v for k,v in out.items() if k not in ('records','profiles')}),flush=True)
+              for r in records:
+                  if r['horizon'] not in (1,16,64,256,1024):continue
+                  print('RESPONSE',json.dumps(r),flush=True)
+          run()
+          PY
+          python receptivity.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: receptivity-${{ matrix.destination }}-${{ matrix.beta }}
+          path: qwen_intrinsic_receptivity.json
