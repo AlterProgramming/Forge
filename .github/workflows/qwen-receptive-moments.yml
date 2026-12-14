@@ -1,0 +1,83 @@
+name: Frozen Qwen receptive moments
+on:
+  push:
+    branches: [research/qwen-receptive-moments-20261214]
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: '4'
+  MKL_NUM_THREADS: '4'
+  TOKENIZERS_PARALLELISM: 'false'
+  PYTHONUNBUFFERED: '1'
+jobs:
+  calibrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      valid: ${{ steps.gate.outputs.valid }}
+      candidate: ${{ steps.gate.outputs.candidate }}
+      missing: ${{ steps.gate.outputs.missing }}
+      revision: ${{ steps.gate.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU dependencies
+        run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3 accelerate safetensors
+      - name: Calibrate frozen positive control
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile experiments/qwen_receptive_moments.py
+          python -u experiments/qwen_receptive_moments.py --calibrate | tee calibration.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: receptive-calibration
+          path: |
+            receptive_results/calibration.json
+            calibration.log
+          if-no-files-found: warn
+          retention-days: 30
+  fork:
+    needs: calibrate
+    if: needs.calibrate.outputs.valid == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        tick: [0, 2, 4, 8, 16, 32, 64, 128]
+    env:
+      CANDIDATE: ${{ needs.calibrate.outputs.candidate }}
+      MISSING: ${{ needs.calibrate.outputs.missing }}
+      REVISION: ${{ needs.calibrate.outputs.revision }}
+      FORK_TICK: ${{ matrix.tick }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU dependencies
+        run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3 accelerate safetensors
+      - name: Compare single pulse with matched counterfactuals
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -u experiments/qwen_receptive_moments.py --fork "$FORK_TICK" --candidate "$CANDIDATE" --missing "$MISSING" --revision "$REVISION" | tee fork.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: receptive-fork-${{ matrix.tick }}
+          path: |
+            receptive_results/fork.json
+            fork.log
+          if-no-files-found: warn
+          retention-days: 30
