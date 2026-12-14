@@ -1,0 +1,177 @@
+name: Qwen transition spectrum
+on:
+  push:
+    branches: [research/qwen-transition-spectrum-20261214]
+jobs:
+  transition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        target: ['1','2','3','4']
+        beta: ['0.05','0.10']
+    env:
+      HF_HUB_DISABLE_XET: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: qwen3-06b-c1899de-hub-v1
+      - name: Track acquisition and remove forcing at checkpoints
+        env:
+          TARGET: ${{ matrix.target }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > transition.py <<'PY'
+          import os,json,time,math,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          revision='c1899de289a04d12100db370d81485cdf75e47ca'
+          for attempt in range(4):
+              try:
+                  model=AutoModelForCausalLM.from_pretrained(name,revision=revision,torch_dtype=torch.float32,attn_implementation='eager').eval()
+                  tok=AutoTokenizer.from_pretrained(name,revision=revision)
+                  break
+              except OSError:
+                  if attempt==3:raise
+                  time.sleep(30*(attempt+1))
+          alpha=.99;beta=float(os.environ['BETA']);idx=int(os.environ['TARGET'])
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              start=time.monotonic();calls=0;items=0
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten().tolist()
+              def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def free(x):return apply(mix(x))
+              def metrics(s,p,pp):return {'step':joint(s-p),'lag2':joint(s-pp),'contrast':contrast(s)}
+              def cycle(m,i):return m['step'][i]>.1 and m['contrast'][i]>.1 and m['lag2'][i]<.001
+              def phase(x,y,yp):return min(joint(x-y)[0],joint(x-yp)[0])
+              def unit(v):return v/v.norm().clamp_min(1e-15)
+              h=norm(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,free(h)
+              burn=metrics(h,p,pp)
+              # Reproduce acquired sources; retain full matching batch.
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone()
+              dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  s,dn,sr,dr=z.split(8,dim=1)
+                  dpp,dp,d=dp,d,dn
+              acquired=metrics(d,dp,dpp)
+              # The two sources used in the earlier compositional-necessity case.
+              a=d[0,2];b=d[0,3];ap=dp[0,2];bp=dp[0,3]
+              mean=(a+ap+b+bp)/4;plus=(a-ap+b-bp)/4;minus=(a-ap-b+bp)/4
+              def amp(x):return float(rms(x))/target
+              minus_high=minus*amp(plus)/max(amp(minus),1e-12)
+              # Compare identical initial states, means and forcing durations.
+              arms={'plus_native':plus,'minus_native':minus,'minus_high':minus_high,'mean':torch.zeros_like(mean),'isolated':None}
+              keys=list(arms);N=len(keys)
+              base=h[:,idx:idx+1].clone()
+              checkpoints=[0,1,2,4,8,16,32,64,128,256,512,768,1024]
+              z=base.repeat(1,N,1,1);zp=z.clone();zpp=z.clone()
+              saved={0:z.clone()};trace=[{'t':0,'metrics':metrics(z,zp,zpp)}]
+              for t in range(1,1025):
+                  q=mix(z)
+                  for j,k in enumerate(keys):
+                      v=arms[k]
+                      if v is not None:q[0,j]+=(mean+(1 if t%2 else -1)*v-q[0,j])*beta
+                  zn=apply(q);zpp,zp,z=zp,z,zn
+                  if t in checkpoints:
+                      saved[t]=z.clone();trace.append({'t':t,'metrics':metrics(z,zp,zpp)})
+              # Branch every checkpoint into an autonomous trajectory with no input.
+              branches=torch.cat([saved[t] for t in checkpoints],dim=1)
+              q=branches.clone();qp=q.clone();qpp=q.clone();after=[]
+              for t in range(1,1025):
+                  qn=torch.cat([free(c) for c in q.split(16,dim=1)],dim=1)
+                  qpp,qp,q=qp,q,qn
+                  if t in (1,8,32,128,256,512,768,1024):after.append({'t':t,'metrics':metrics(q,qp,qpp)})
+              final=q;finalprev=qp
+              # Differentiate autonomous two-tick map at checkpoint, not the externally forced map.
+              # At a nonstationary checkpoint this is finite-time sensitivity, not a Floquet spectrum.
+              def jvp(x,v,eps=.001):
+                  flat=v.flatten().double();length=float(flat.norm())
+                  if length<1e-15:return torch.zeros_like(flat)
+                  scale=target*math.sqrt(x.numel())
+                  dv=(flat/length*scale*eps).reshape_as(x).float()
+                  # Perturbed trajectories evaluated in one batch.
+                  y=free(free(torch.cat([x+dv,x-dv],dim=1)))
+                  return (y[:,0:1]-y[:,1:2]).flatten().double()*length/(2*scale*eps)
+              def extract(x,seed=173):
+                  n=x.numel();K=20
+                  gen=torch.Generator().manual_seed(seed)
+                  v=unit(torch.randn(n,generator=gen,dtype=torch.float64))
+                  V=torch.zeros(n,K+1,dtype=torch.float64);H=torch.zeros(K+1,K,dtype=torch.float64);V[:,0]=v;k=0
+                  for j in range(K):
+                      w=jvp(x,V[:,j])
+                      for _ in range(2):
+                          c=V[:,:j+1].T@w;H[:j+1,j]+=c;w-=V[:,:j+1]@c
+                      H[j+1,j]=w.norm();k=j+1
+                      if float(H[j+1,j])<1e-9:break
+                      V[:,j+1]=w/H[j+1,j]
+                  T=H[:k,:k];ev,vec=torch.linalg.eig(T)
+                  order=torch.argsort(ev.abs(),descending=True)
+                  leading=[]
+                  for i in order[:5]:
+                      leading.append({'real':float(ev[i].real),'imag':float(ev[i].imag),'abs':float(ev[i].abs()),'ritz_residual':float(abs(H[k,k-1]*vec[-1,i]))})
+                  # Direct sensitivity along observed differential, and common/differential gains from random vectors.
+                  diff=x[0,0]-x[1,0]
+                  if amp(diff)<1e-5:diff=plus
+                  vv=unit(torch.stack([diff,-diff]).flatten().double())
+                  y=jvp(x,vv);yh=jvp(x,vv,.0005)
+                  common=unit(torch.stack([diff,diff]).flatten().double())
+                  yy=jvp(x,common)
+                  base_out=free(free(x))
+                  return {'leading':leading,'projected_singular_max':float(torch.linalg.svdvals(T)[0]),'observed_differential_gain':float(y.norm()),'observed_differential_rayleigh':float(vv@y),'observed_common_gain':float(yy.norm()),'finite_difference_check':float((y-yh).norm()/y.norm().clamp_min(1e-12)),'autonomous_two_tick_drift':joint(base_out-x)[0]}
+              spectral=[]
+              for t in (0,8,32,128,256,512,1024):
+                  for j,k in enumerate(keys):
+                      if t==0 and j>0:continue
+                      spec=extract(saved[t][:,j:j+1])
+                      spectral.append({'t':t,'arm':k,**spec})
+                      print('SPECTRUM',json.dumps(spectral[-1]),flush=True)
+              summary=[]
+              for ti,t in enumerate(checkpoints):
+                  for j,k in enumerate(keys):
+                      i=ti*N+j
+                      end=after[-1]['metrics'];mid=after[-2]['metrics']
+                      persistent=cycle(end,i) and cycle(mid,i)
+                      ref=(len(checkpoints)-1)*N+j
+                      summary.append({'arm':k,'cutoff':t,'persistent':persistent,'contrast_at_cutoff':trace[ti]['metrics']['contrast'][j],'end_contrast':end['contrast'][i],'end_step':end['step'][i],'end_lag2':end['lag2'][i],'distance_to_full_forcing_outcome':phase(final[:,i:i+1],final[:,ref:ref+1],finalprev[:,ref:ref+1])})
+              out={'model':name,'revision':model.config._commit_hash,'target':idx,'beta':beta,'source_eligible':[cycle(acquired,i) for i in (2,3)],'target_eligible':burn['contrast'][idx]<.001 and burn['step'][idx]<.001,'amplitudes':{'plus':amp(plus),'minus':amp(minus),'mean':amp(mean)},'trace':trace,'release':after,'spectral':spectral,'summary':summary,'block_calls':calls,'block_sequence_evaluations':items,'seconds':time.monotonic()-start}
+              with open('qwen_transition_spectrum.json','w') as f:json.dump(out,f,indent=2)
+              print('SUMMARY',json.dumps({k:v for k,v in out.items() if k not in ('spectral','trace','release')}),flush=True)
+          run()
+          PY
+          python transition.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: transition-${{ matrix.target }}-${{ matrix.beta }}
+          path: qwen_transition_spectrum.json
