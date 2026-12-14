@@ -1,0 +1,297 @@
+name: Qwen conditional amplification trace
+on:
+  push:
+    branches: [research/qwen-mode-amplification-trace-20261214]
+jobs:
+  geometry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        mode: ['trace173','trace271','sweep','geometry']
+    env:
+      HF_HUB_DISABLE_XET: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: qwen3-06b-c1899de-hub-v1
+      - name: Trace and intervene on the conditional amplification event
+        env:
+          DEST: '1'
+          BETA: '0.05'
+          MODE: ${{ matrix.mode }}
+        run: |
+          cat > geometry.py <<'PY'
+          import os,json,time,math,itertools,torch
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B';revision='c1899de289a04d12100db370d81485cdf75e47ca'
+          for attempt in range(4):
+              try:
+                  model=AutoModelForCausalLM.from_pretrained(name,revision=revision,torch_dtype=torch.float32,attn_implementation='eager').eval()
+                  tok=AutoTokenizer.from_pretrained(name,revision=revision)
+                  break
+              except OSError:
+                  if attempt==3:raise
+                  time.sleep(30*(attempt+1))
+          model.requires_grad_(False)
+          alpha=.99;beta=float(os.environ['BETA']);dest=int(os.environ['DEST'])
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          start=time.monotonic();calls=0;items=0;reverse_items=0
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          with torch.no_grad():
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+          T,D=h.shape[-2:];n=T*D;m=2*n
+          def unit(x):return x*target/rms(x).clamp_min(1e-12)
+          def joint(x):return x.square().mean(dim=(0,2,3)).sqrt()/target
+          def contrast(x):return (rms(x[0]-x[1])/target).flatten()
+          def mix(x):return (1-alpha)*x+alpha*x.flip(0)
+          def apply(x):
+              global calls,items
+              shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T0,D0=x.shape
+              calls+=1;items+=B
+              pos=torch.arange(T0).unsqueeze(0).expand(B,-1)
+              mask=torch.full((B,1,T0,T0),float('-inf')).triu(1)
+              pe=model.model.rotary_emb(x,pos)
+              y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+              return unit(y[0] if isinstance(y,tuple) else y).reshape(shape)
+          def batch(x):return torch.cat([apply(c) for c in x.split(16,dim=1)],dim=1)
+          def free(x):return batch(mix(x))
+          def pack(x):return x.permute(1,0,2,3).reshape(x.shape[1],m).T
+          def unpack(x):return x.T.reshape(-1,2,T,D).permute(1,0,2,3).contiguous()
+          def qr(x):return torch.linalg.qr(x.double(),mode='reduced').Q.float()
+          with torch.no_grad():
+              h=unit(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,free(h)
+              eligible=bool(contrast(h)[dest]<.001 and joint(h-p)[dest]<.001)
+              si=[0]*4+[5]*4;di=[1,2,3,4]*2
+              s=h[:,si].clone();d=h[:,di].clone();sr=s.clone();dr=d.clone();dp=p[:,di].clone();dpp=pp[:,di].clone()
+              for t in range(1,2049):
+                  dm=mix(d)
+                  if t<=1024:dm[0]=.95*dm[0]+.05*s[0]
+                  z=apply(torch.cat([mix(s),dm,mix(sr),mix(dr)],dim=1))
+                  s,dn,sr,dr=z.split(8,dim=1);dpp,dp,d=dp,d,dn
+              ac=(joint(d-dp)>.1)&(contrast(d)>.1)&(joint(d-dpp)<.001)
+              a,b=d[0,2],d[0,3];ap,bp=dp[0,2],dp[0,3]
+              mean=(a+ap+b+bp)/4
+              A=unit((a-ap+b-bp)/4);B=unit((a-ap-b+bp)/4)
+              histories=['isolated','mean','A','B']
+              z=h[:,dest:dest+1].repeat(1,4,1,1)
+              states={}
+              for t in range(1,66):
+                  q=mix(z)
+                  for j,k in enumerate(histories):
+                      if k=='isolated':continue
+                      sig=mean if k=='mean' else mean+(1 if t%2 else -1)*.21*(A if k=='A' else B)
+                      q[0,j]+=beta*(sig-q[0,j])
+                  z=apply(q)
+                  if t in (16,17,32,33,64,65):
+                      for j,k in enumerate(histories):states[k,t]=z[:,j:j+1].clone()
+          # L_H maps a single-region pre-block additive pulse to the joint
+          # state after H autonomous ticks. All singular values use Euclidean norms.
+          # VJP is exact reverse-mode through one step at a time; no full
+          # recurrent tape, no weight gradients, no weight updates.
+          @torch.no_grad()
+          def path(x,H):
+              q=mix(x);seq=[q]
+              cur=apply(q)
+              for _ in range(1,H):
+                  seq.append(cur);cur=free(cur)
+              return seq,cur
+          def adjoint(seq,W):
+              global reverse_items
+              results=[]
+              for w in W.split(8,dim=1):
+                  cot=unpack(w)
+                  K=w.shape[1]
+                  for i in range(len(seq)-1,-1,-1):
+                      with torch.enable_grad():
+                          x=seq[i].repeat(1,K,1,1).detach().requires_grad_(True)
+                          y=apply(x) if i==0 else apply(mix(x))
+                          cot=torch.autograd.grad(y,x,grad_outputs=cot,retain_graph=False,create_graph=False)[0].detach()
+                          reverse_items+=2*K
+                  results.append(cot[0].reshape(K,n).T.contiguous())
+              return torch.cat(results,dim=1)
+          @torch.no_grad()
+          def forward(x,V,H,eps=.001):
+              # Columns are normalized in Euclidean units; adapt finite
+              # difference step to each norm to avoid numerical cancellation.
+              result=[]
+              for v in V.split(8,dim=1):
+                  K=v.shape[1];length=v.norm(dim=0).clamp_min(1e-20)
+                  step=eps*target*math.sqrt(n)
+                  delta=(v/length).T.reshape(K,T,D)*step
+                  q=mix(x).repeat(1,2*K,1,1)
+                  q[0,:K]+=delta;q[0,K:]-=delta
+                  y=batch(q)
+                  for _ in range(1,H):y=free(y)
+                  result.append(pack(y[:,:K]-y[:,K:])*length/(2*step))
+              return torch.cat(result,dim=1)
+          def sketch(x,seq,H,seed,k=12):
+              gen=torch.Generator().manual_seed(seed)
+              omega=qr(torch.randn(m,k,generator=gen))
+              Q=qr(adjoint(seq,omega))
+              # One power step biases the sketch towards large singular modes.
+              W=qr(forward(x,Q,H))
+              Q=qr(adjoint(seq,W))
+              Y=forward(x,Q,H)
+              U,S,Vh=torch.linalg.svd(Y.double(),full_matrices=False)
+              V=(Q.double()@Vh.T).float()
+              return S.float(),V
+          def overlap(V,W,k=4):
+              C=V[:,:k].double().T@W[:,:k].double()
+              s=torch.linalg.svdvals(C).clamp(0,1)
+              return {'overlap':float(s.square().mean()),'angles_deg':torch.rad2deg(torch.acos(s)).tolist(),'top1':float(abs(V[:,0].double()@W[:,0].double()))}
+          def fnum(x):return float(x)
+          mode=os.environ['MODE'];x=states['B',65]
+          seed=271 if mode=='trace271' else 173
+          seq,_=path(x,32);S,V=sketch(x,seq,32,seed)
+          S2,V2=sketch(x,seq,32,271 if seed==173 else 173)
+          gen=torch.Generator().manual_seed(913)
+          W=qr(torch.randn(m,4,generator=gen))
+          R=torch.randn(n,2,generator=gen);R=qr(R-V[:,:4]@(V[:,:4].T@R))
+          u,v=V[:,0].reshape(T,D),V[:,1].reshape(T,D)
+          scale=target*math.sqrt(n)
+          arms=[(0,0),(-1,0),(1,0),(0,-1),(0,1),(-1,-1),(-1,1),(1,-1),(1,1)]
+          records=[];final=[];geometry=[]
+          def vals(x):return x.detach().cpu().tolist()
+          def nr(x):return float(x.double().square().mean().sqrt()/target)
+          def ratio(a,b):return a/max(b,1e-20)
+          def cyc(z,p,pp):
+              return bool(nr(z-p)>.1 and nr(z[0]-z[1])>.1 and nr(z-pp)<.001)
+          def measure(block,p,pp,step,delay,dose,order,label):
+              base=block[:,0];rows=[]
+              for k,(sa,sb) in enumerate(arms[5:],5):
+                  ai=1 if sa<0 else 2;bi=3 if sb<0 else 4
+                  ea=block[:,ai]-base;eb=block[:,bi]-base;ej=block[:,k]-base
+                  inter=ej-ea-eb
+                  na,nb,nj=nr(ea),nr(eb),nr(ej)
+                  marginal_b=nr(ej-ea);marginal_a=nr(ej-eb)
+                  rows.append({'pair':label,'dose':dose,'delay':delay,'order':order,'step':step,'H':step-delay,
+                       'sign_a':sa,'sign_b':sb,'a':na,'b':nb,'joint':nj,'interaction':nr(inter),
+                       'conditional_b':ratio(marginal_b,nb),'conditional_a':ratio(marginal_a,na),
+                       'marginal_b':marginal_b,'marginal_a':marginal_a,
+                       'cosine':float(torch.nn.functional.cosine_similarity(ea.flatten().double(),eb.flatten().double(),dim=0)),
+                       'contrast':[nr(block[0,j]-block[1,j]) for j in (0,ai,bi,k)],
+                       'lag2':[nr(block[:,j]-pp[:,j]) for j in (0,ai,bi,k)],
+                       'persistent_candidate':[cyc(block[:,j],p[:,j],pp[:,j]) for j in (0,ai,bi,k)],
+                       'quotient_to_sham':[min(nr(block[:,j]-base),nr(block[:,j]-base.flip(0))) for j in (ai,bi,k)]})
+              return rows
+          @torch.no_grad()
+          def trace(groups,delay,order,Hmax,keep_exact=False):
+              # All signed factorial arms share the same reference state and timing.
+              z=x.repeat(1,len(groups)*9,1,1);p=z.clone();pp=z.clone()
+              ua=torch.stack([g[1]*scale*g[3]*sa for g in groups for sa,sb in arms])
+              vb=torch.stack([g[2]*scale*g[3]*sb for g in groups for sa,sb in arms])
+              for step in range(1,delay+Hmax+1):
+                  q=mix(z)
+                  if step==1:
+                      if delay==0:q[0]+=ua+vb
+                      elif order=='AB':q[0]+=ua
+                      else:q[0]+=vb
+                  if delay and step==delay+1:
+                      if order=='AB':q[0]+=vb
+                      else:q[0]+=ua
+                  pp,p,z=p,z,batch(q)
+                  H=step-delay
+                  for j,g in enumerate(groups):
+                      if keep_exact and (g[0]!='1-2' or g[3]!=.002):continue
+                      if (keep_exact and (H<=128 or H in (160,192,256,384,512,768,1024))) or (not keep_exact and H in (1,4,8,16,32,48,64,96,128,256)):
+                          i=j*9;records.extend(measure(z[:,i:i+9],p[:,i:i+9],pp[:,i:i+9],step,delay,g[3],order,g[0]))
+                  # Maintain original batch layout through the reported event at H=64.
+                  # Only then discard the unrelated control trajectories.
+                  if keep_exact and H==64:
+                      j=next(j for j,g in enumerate(groups) if g[0]=='1-2' and g[3]==.002)
+                      i=j*9;z=z[:,i:i+9].contiguous();p=p[:,i:i+9].contiguous();pp=pp[:,i:i+9].contiguous()
+                      ua=ua[i:i+9];vb=vb[i:i+9];groups=[groups[j]]
+          if mode.startswith('trace'):
+              # Reproduce original 108-arm batch, same order, same model and basis seed.
+              pairs=[('1-2',V[:,0],V[:,1]),('1-4',V[:,0],V[:,3]),('3-4',V[:,2],V[:,3]),('random',R[:,0],R[:,1])]
+              groups=[(k,a.reshape(T,D),b.reshape(T,D),dose) for k,a,b in pairs for dose in (.0005,.002,.01)]
+              trace(groups,32,'AB',1024,True)
+              for sa,sb in arms[5:]:
+                  rr=[r for r in records if r['sign_a']==sa and r['sign_b']==sb and r['H']>=1]
+                  peak=max(rr,key=lambda r:r['conditional_b'])
+                  first=next((r for r in rr if r['conditional_b']>=2 and r['marginal_b']>=.001),None)
+                  at64=next(r for r in rr if r['H']==64)
+                  at768=next(r for r in rr if r['H']==768);at1024=next(r for r in rr if r['H']==1024)
+                  final.append({'sign_a':sa,'sign_b':sb,'at64':at64,'peak':peak,'first_2x':first,
+                                'at1024':at1024,'persistent':[a and b for a,b in zip(at768['persistent_candidate'],at1024['persistent_candidate'])]})
+              for r in records:
+                  if r['H'] in (-31,-16,-1,0,1,2,4,8,16,24,32,40,48,56,60,61,62,63,64,65,66,72,80,96,128,256,512,768,1024):
+                      print('TRACE',json.dumps(r),flush=True)
+          elif mode=='sweep':
+              for delay in (0,8,16,24,28,30,31,32,33,34,36,40,48,64):
+                  for order in (('AB',) if delay==0 else ('AB','BA')):
+                      groups=[('1-2',u,v,dose) for dose in (.0005,.001,.002,.004,.01)]
+                      trace(groups,delay,order,128)
+              # Summarize every schedule at the same 64-tick post-second horizon.
+              for delay,order,dose in sorted(set((r['delay'],r['order'],r['dose']) for r in records)):
+                  rr=[r for r in records if (r['delay'],r['order'],r['dose'],r['H'])==(delay,order,dose,64)]
+                  row={'delay':delay,'order':order,'dose':dose,'signs':rr}
+                  final.append(row);print('SWEEP',json.dumps(row),flush=True)
+          elif mode=='geometry':
+              # Prepare using A alone; at the second-pulse site compare its effect on
+              # sensitivity to the exact B vector and to alternative directions.
+              before={};z=x.repeat(1,3,1,1)
+              with torch.no_grad():
+                  for t in range(1,49):
+                      q=mix(z)
+                      if t==1:q[0,1]-=.002*scale*u;q[0,2]+=.002*scale*u
+                      z=batch(q)
+                      if t in (16,24,28,30,31,32,33,34,36,40,48):
+                          for j,k in enumerate(('sham','A-','A+')):before[k,t]=z[:,j:j+1].clone()
+              probes=torch.cat([V[:,:4],R],dim=1)
+              for t in (16,24,28,30,31,32,33,34,36,40,48):
+                  for H in (8,32,64):
+                      base=before['sham',t]
+                      Y0=forward(base,probes,H,.0001);Y0h=forward(base,probes,H,.00005)
+                      for k in ('A-','A+'):
+                          xx=before[k,t]
+                          Y=forward(xx,probes,H,.0001);Yh=forward(xx,probes,H,.00005)
+                          g0=Y0h.norm(dim=0);g=Yh.norm(dim=0)
+                          row={'delay':t,'H':H,'preparation':k,'probe_names':['mode1','mode2','mode3','mode4','random1','random2'],
+                               'base_gain':vals(g0),'prepared_gain':vals(g),'ratio':vals(g/g0.clamp_min(1e-12)),
+                               'base_fd_error':vals((Y0-Y0h).norm(dim=0)/g0.clamp_min(1e-12)),
+                               'prepared_fd_error':vals((Y-Yh).norm(dim=0)/g.clamp_min(1e-12)),
+                               'output_cosine':vals(torch.nn.functional.cosine_similarity(Y0h,Yh,dim=0)),
+                               'prepared_distance':nr(xx-base)}
+                          geometry.append(row);print('PROBE',json.dumps(row),flush=True)
+              # Independent local top-four geometry around the exact second-pulse site.
+              for t in (32,):
+                  for H in (8,32,64):
+                      bb={}
+                      for k in ('sham','A-','A+'):
+                          xx=before[k,t];ss,_=path(xx,H)
+                          sg,vg=sketch(xx,ss,H,173);sg2,vg2=sketch(xx,ss,H,271)
+                          yy=forward(xx,vg[:,:4],H,.0001);yh=forward(xx,vg[:,:4],H,.00005)
+                          bb[k]=(sg,vg,vg2)
+                          row={'delay':t,'H':H,'preparation':k,'singular_values':vals(sg),'replicate_overlap':overlap(vg,vg2),
+                               'fd_error':vals((yy-yh).norm(dim=0)/yh.norm(dim=0).clamp_min(1e-12)),
+                               'B_projection_top4':float((vg[:,:4].T@V[:,1]).square().sum())}
+                          final.append(row);print('LOCAL',json.dumps(row),flush=True)
+                      for k in ('A-','A+'):
+                          row={'delay':t,'H':H,'preparation':k,'cross_overlap':overlap(bb['sham'][1],bb[k][1]),
+                               'replicate_cross_overlap':overlap(bb['sham'][2],bb[k][2])}
+                          final.append(row);print('LOCAL',json.dumps(row),flush=True)
+          out={'mode':mode,'model':name,'revision':revision,'seed':seed,'destination':dest,'beta':beta,'eligible':eligible,'source_eligible':[bool(ac[i]) for i in (2,3)],'singular_values':vals(S),'basis_reproducibility':overlap(V,V2),'records':records,'geometry':geometry,'final':final,'block_calls':calls,'block_sequence_evaluations':items,'reverse_sequence_evaluations':reverse_items,'seconds':time.monotonic()-start}
+          with open('qwen_amplification_trace.json','w') as f:json.dump(out,f,indent=2)
+          print('SUMMARY',json.dumps({k:v for k,v in out.items() if k not in ('records','geometry') and not (k=='final' and mode=='sweep')}),flush=True)
+          PY
+          python geometry.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amplification-trace-${{ matrix.mode }}
+          path: qwen_amplification_trace.json
