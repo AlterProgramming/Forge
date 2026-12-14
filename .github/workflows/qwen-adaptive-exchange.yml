@@ -1,0 +1,181 @@
+name: Frozen Qwen endogenous exchange rhythm
+on:
+  push:
+    branches: [research/qwen-adaptive-exchange-20261214]
+permissions:
+  contents: read
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        threshold: ['0.01','0.05','0.15','0.30']
+        pulse: ['0.02','0.05','0.10','0.20']
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+      THRESHOLD: ${{ matrix.threshold }}
+      PULSE: ${{ matrix.pulse }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3 accelerate safetensors
+      - name: Adaptive pairwise communication versus exact-dose timing controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > adaptive.py <<'PY'
+          import json, math, time, os
+          import torch
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          torch.set_num_threads(4)
+          torch.manual_seed(42)
+          threshold=float(os.environ["THRESHOLD"])
+          pulse=float(os.environ["PULSE"])
+          active_ticks=128
+          total_ticks=192
+          cooldown=4
+          name="Qwen/Qwen3-0.6B"
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation="eager").eval().requires_grad_(False)
+          tok=AutoTokenizer.from_pretrained(name)
+          def enc(s): return tok(s,add_special_tokens=False).input_ids
+          def one(s):
+              ids=enc(str(s))
+              assert len(ids)==1,(s,ids)
+              return ids
+          def prompt(a,b): return enc("A = ")+one(a)+enc("\nB = ")+one(b)+enc("\nA + B =")
+          pairs=[(a,b) for a in (1,2,3,4) for b in (1,2)]+[(a,b) for a in (1,2,3,4) for b in (3,4)]
+          N=len(pairs)
+          # Wrong donor is a matched permutation of the same digit set.
+          wrong=[((a+1)%4+1,b) for a,b in pairs]
+          ids=torch.tensor([prompt(a,"?") for a,b in pairs+wrong]+[prompt("?",b) for a,b in pairs+pairs])
+          oracle_ids=torch.tensor([prompt(a,b) for a,b in pairs])
+          digits={str(i): sorted(set(enc(str(i))[-1:] + enc(" "+str(i))[-1:])) for i in range(1,9)}
+          def digitmass(p,d): return float(p[digits[str(d)]].sum())
+          def score(p,truth,alternative):
+              v=digitmass(p,truth);w=digitmass(p,alternative)
+              return dict(prob=v,wrong_prob=w,log_margin=math.log(max(v,1e-30))-math.log(max(w,1e-30)),top_digit=max(digits,key=lambda d:digitmass(p,d)))
+          @torch.inference_mode()
+          def main():
+              t0=time.perf_counter()
+              core=model.model
+              layer=core.layers[14]
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float()
+              h=h.reshape(2,2*N,h.shape[-2],h.shape[-1])
+              B,T,D=h.shape[1:]
+              pos=torch.arange(T).unsqueeze(0).expand(2*B,-1)
+              mask=torch.full((2*B,1,T,T),float("-inf")).triu(1)
+              pe=core.rotary_emb(h.reshape(2*B,T,D),pos)
+              target=h.square().mean().sqrt()
+              def norm(x): return x*target/x.square().mean(dim=(-2,-1),keepdim=True).sqrt().clamp_min(1e-12)
+              h=norm(h)
+              def apply(x):
+                  y=layer(x.reshape(2*B,T,D),attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm((y[0] if isinstance(y,tuple) else y).reshape(2,B,T,D))
+              def read(x):
+                  def inject(mod,args,kwargs):
+                      v=x.reshape(2*B,T,D)
+                      if args:return (v,*args[1:]),kwargs
+                      return args,{**kwargs,"hidden_states":v}
+                  hook=layer.register_forward_pre_hook(inject,with_kwargs=True)
+                  try: return model(ids,use_cache=False,logits_to_keep=1).logits[:,-1,:].float().softmax(-1).reshape(2,B,-1)
+                  finally:hook.remove()
+              oracle=model(oracle_ids,use_cache=False,logits_to_keep=1).logits[:,-1,:].float().softmax(-1)
+              oracle_rows=[score(oracle[i],a+b,wrong[i][0]+b) for i,(a,b) in enumerate(pairs)]
+              print("ORACLE",json.dumps(oracle_rows),flush=True)
+              checkpoints=(0,1,4,8,16,32,64,96,128,136,160,192)
+              report=dict(model=name,revision=model.config._commit_hash,threshold=threshold,pulse=pulse,cooldown=cooldown,pairs=pairs,oracle=oracle_rows,arms={})
+              def run(label,schedule=None):
+                  s=h.clone()
+                  events=torch.zeros((active_ticks,N),dtype=torch.bool)
+                  last=torch.full((N,),-cooldown,dtype=torch.long)
+                  realized=torch.zeros(B)
+                  records=[]
+                  for t in range(total_ticks+1):
+                      if t:
+                          delta=(s[0]-s[1]).square().mean(dim=(-2,-1)).sqrt()/target
+                          if t<=active_ticks:
+                              if schedule is None:
+                                  fire=(delta[:N]>=threshold)&(t-last>=cooldown)
+                                  last=torch.where(fire,t,last)
+                              else:fire=schedule[t-1]
+                              events[t-1]=fire
+                          else:fire=torch.zeros(N,dtype=torch.bool)
+                          # Correct and wrong donors get identical timing for each case.
+                          e=torch.cat([fire,fire]).float()*pulse
+                          realized+=e*delta
+                          e=e[None,:,None,None]
+                          s=apply((1-e)*s+e*s.flip(0))
+                      if t not in checkpoints:continue
+                      p=read(s)
+                      contrast=(s[0]-s[1]).square().mean(dim=(-2,-1)).sqrt()/target
+                      rows=[]
+                      for i,(a,b) in enumerate(pairs):
+                          y=a+b;w=wrong[i][0]+b
+                          c=score(p[1,i],y,w);z=score(p[1,N+i],y,w)
+                          rows.append(dict(a=a,b=b,target=y,wrong_a=wrong[i][0],correct_donor=c,wrong_donor=z,
+                              effect=c["log_margin"]-z["log_margin"],prob_difference=c["prob"]-z["prob"],
+                              contrast=float(contrast[i]),wrong_contrast=float(contrast[N+i]),
+                              displacement=float(realized[i]),wrong_displacement=float(realized[N+i]),
+                              pulses=int(events[:,i].sum()),donor_copy=digitmass(p[1,i],a),receiver_copy=digitmass(p[1,i],b),
+                              digit_mass=sum(digitmass(p[1,i],d) for d in range(1,9)),
+                              unrestricted_top=tok.decode([int(p[1,i].argmax())])))
+                      n=[r["effect"] for r in rows]
+                      out=dict(tick=t,contrast=float(contrast[:N].mean()),mean_content_effect=sum(n)/N,
+                          original_content_effect=sum(n[:8])/8,new_content_effect=sum(n[8:])/8,
+                          mean_target_probability=sum(r["correct_donor"]["prob"] for r in rows)/N,
+                          mean_wrong_probability=sum(r["wrong_donor"]["prob"] for r in rows)/N,
+                          correct=sum(r["correct_donor"]["top_digit"]==str(r["target"]) for r in rows),
+                          wrong=sum(r["wrong_donor"]["top_digit"]==str(r["target"]) for r in rows),
+                          mean_digit_mass=sum(r["digit_mass"] for r in rows)/N,
+                          realized_displacement=float(realized[:N].mean()),mean_pulses=float(events.sum(0).float().mean()),rows=rows)
+                      records.append(out)
+                      print("ADAPTIVE",json.dumps(dict(arm=label,**{k:v for k,v in out.items() if k!="rows"})),flush=True)
+                  report["arms"][label]=dict(events=events.T.int().tolist(),records=records)
+                  report["seconds"]=time.perf_counter()-t0
+                  report["limitations"]=["two identical frozen Qwen regions; full-state interpolation, not six heterogeneous models",
+                      "trigger is local pair distance, no target supervision; correct donor trajectory selects schedule and wrong donor is yoked to it",
+                      "shifted replay has exactly the same per-example event count but altered timing; regularly spaced arm matches per-example count",
+                      "nominal pulse dose matched; realized displacement measured separately",
+                      "weak digit-restricted frozen readout; synthetic 16 operand pairs, not held-out task families",
+                      "RMS normalization is inherited; no weight updates; 64 silent ticks after 128 active ticks"]
+                  with open("adaptive_report.json","w") as f:json.dump(report,f,indent=2,allow_nan=False)
+                  return events
+              events=run("adaptive")
+              shifted=events.roll(17,0)
+              fixed=torch.zeros_like(events)
+              for i in range(N):
+                  count=int(events[:,i].sum())
+                  if count:
+                      for k in range(count):
+                          fixed[math.floor((k+.5)*active_ticks/count),i]=True
+              assert torch.equal(events.sum(0),shifted.sum(0))
+              assert torch.equal(events.sum(0),fixed.sum(0))
+              run("shifted_replay",shifted)
+              run("uniform_matched",fixed)
+              run("isolated",torch.zeros_like(events))
+              print("COMPLETE",json.dumps(dict(threshold=threshold,pulse=pulse,seconds=time.perf_counter()-t0,
+                  ticks_per_arm=total_ticks,arms=4,cases=N,counts=events.sum(0).tolist(),
+                  shifted_schedule_changed_cases=int((events!=shifted).any(0).sum()),
+                  fixed_schedule_changed_cases=int((events!=fixed).any(0).sum()))),flush=True)
+          main()
+          PY
+          python -m py_compile adaptive.py
+          python -u adaptive.py | tee adaptive.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adaptive-${{ matrix.threshold }}-${{ matrix.pulse }}
+          path: |
+            adaptive_report.json
+            adaptive.log
+          if-no-files-found: warn
+          retention-days: 30
