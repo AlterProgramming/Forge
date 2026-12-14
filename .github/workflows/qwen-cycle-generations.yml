@@ -1,0 +1,132 @@
+name: Qwen cycle generations
+on:
+  push:
+    branches: [research/qwen-cycle-generations-20261214]
+jobs:
+  generations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: live, beta: '0.05'}
+          - {mode: live, beta: '0.2'}
+          - {mode: replay, beta: '0.05'}
+          - {mode: replay, beta: '0.2'}
+          - {mode: period2, beta: '0.05'}
+          - {mode: shuffled, beta: '0.05'}
+          - {mode: founder, beta: '0.05'}
+          - {mode: isolated, beta: '0.0'}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install transformers==4.57.3
+      - name: Three generations of temporary coupling
+        env:
+          MODE: ${{ matrix.mode }}
+          BETA: ${{ matrix.beta }}
+        run: |
+          cat > generations.py <<'PY'
+          import os,json,torch,time
+          from transformers import AutoModelForCausalLM,AutoTokenizer
+          torch.set_num_threads(4)
+          name='Qwen/Qwen3-0.6B'
+          model=AutoModelForCausalLM.from_pretrained(name,torch_dtype=torch.float32,attn_implementation='eager').eval()
+          tok=AutoTokenizer.from_pretrained(name)
+          mode=os.environ['MODE'];beta=float(os.environ['BETA']);alpha=.99
+          texts=['The river flows through the valley.','A theorem follows from its assumptions.','The morning train arrived at the station.','A painter mixed several colors on the palette.','The prime numbers form an infinite sequence.','The garden was filled with flowering plants.','The cat slept beside the window.','Seven plus five is twelve.','The evening sky slowly became darker.','A musician practiced the melody on the piano.','The satellite completed another orbit around Earth.','The librarian placed the books on the shelf.']
+          def rms(x):return x.square().mean(dim=(-2,-1),keepdim=True).sqrt()
+          @torch.inference_mode()
+          def run():
+              ids=torch.tensor([tok(t).input_ids[:6] for t in texts])
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float().reshape(2,6,6,-1)
+              target=float(h[:,:2].square().mean().sqrt())
+              calls=0;items=0
+              def norm(x):return x*target/rms(x).clamp_min(1e-12)
+              def joint(x):return (x.square().mean(dim=(0,2,3)).sqrt()/target).tolist()
+              def contrast(x):return (rms(x[0]-x[1])/target).flatten().tolist()
+              def apply(x):
+                  nonlocal calls,items
+                  shape=x.shape;x=x.reshape(-1,*shape[-2:]);B,T,D=x.shape
+                  calls+=1;items+=B
+                  pos=torch.arange(T).unsqueeze(0).expand(B,-1)
+                  mask=torch.full((B,1,T,T),float('-inf')).triu(1)
+                  pe=model.model.rotary_emb(x,pos)
+                  y=model.model.layers[14](x,attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm(y[0] if isinstance(y,tuple) else y).reshape(shape)
+              def mix(s):return (1-alpha)*s+alpha*s.flip(0)
+              def advance(s):return apply(mix(s))
+              def metrics(s,p,pp):return {'step':joint(s-p),'lag2':joint(s-pp),'contrast':contrast(s)}
+              def cycle(m,i):return m['step'][i]>.1 and m['contrast'][i]>.1 and m['lag2'][i]<.001
+              def phase(s,r,rp):return [min(a,b) for a,b in zip(joint(s-r),joint(s-rp))]
+              h=norm(h);p=h.clone();pp=h.clone()
+              for _ in range(1024):pp,p,h=p,h,advance(h)
+              burn=metrics(h,p,pp)
+              srcidx=[0]*4+[5]*4
+              founder=h[:,srcidx].clone();founderp=p[:,srcidx].clone();founderpp=pp[:,srcidx].clone()
+              s,sp,spp=founder.clone(),founderp.clone(),founderpp.clone()
+              ancestry=[cycle(burn,i) for i in srcidx]
+              distinct_ancestry=ancestry.copy()
+              g=torch.Generator().manual_seed(173)
+              out={'mode':mode,'beta':beta,'model':name,'revision':model.config._commit_hash,'ids':ids.tolist(),'burn':burn,'generations':[]}
+              for gen in (1,2,3):
+                  started=time.monotonic();start_calls=calls;start_items=items
+                  # Predetermined destination sequence; no cherry-picking surviving descendants.
+                  dstidx=[1+(i+gen-1)%4 for i in range(4)]*2
+                  if mode=='founder':s,sp,spp=founder.clone(),founderp.clone(),founderpp.clone()
+                  source_start=metrics(s,sp,spp)
+                  d=h[:,dstidx].clone();dp=p[:,dstidx].clone();dpp=pp[:,dstidx].clone()
+                  dr,drp,drpp=d.clone(),dp.clone(),dpp.clone()
+                  initial_source=s.clone();initial_prior=sp.clone()
+                  tape=None
+                  if mode=='replay':
+                      # Record the exact autonomous source sequence once, before coupling.
+                      tape=[];r=s.clone()
+                      for _ in range(1024):
+                          tape.append(r[0].clone());r=advance(r)
+                  rows=[]
+                  for t in range(1,2049):
+                      di=mix(d)
+                      if t<=1024 and mode!='isolated':
+                          if mode=='replay':signal=tape[t-1]
+                          elif mode=='period2':signal=(initial_source if t%2 else initial_prior)[0]
+                          elif mode=='shuffled':
+                              choose=torch.rand((s.shape[1],1,1),generator=g)<.5
+                              signal=torch.where(choose,s[0],sp[0])
+                          else:signal=s[0]
+                          di[0]=(1-beta)*di[0]+beta*signal
+                      # Identical tensor batch shape in live and replay, to avoid kernel differences.
+                      z=apply(torch.cat([mix(s),di,mix(dr)],dim=1))
+                      sn,dn,drn=z.split(8,dim=1)
+                      spp,sp,s=sp,s,sn;dpp,dp,d=dp,d,dn;drpp,drp,dr=drp,dr,drn
+                      if t in (1,32,128,512,1024,1025,1152,1536,1792,2048):
+                          rows.append({'t':t,'source':metrics(s,sp,spp),'destination':metrics(d,dp,dpp),'sham':metrics(dr,drp,drpp),'source_distance':phase(d,s,sp),'sham_distance':phase(d,dr,drp)})
+                  end=rows[-1];mid=rows[-2];results=[]
+                  for i in range(8):
+                      eligible=cycle(source_start,i) and burn['contrast'][dstidx[i]]<.001 and burn['step'][dstidx[i]]<.001
+                      persistent=cycle(end['destination'],i) and cycle(mid['destination'],i)
+                      sham_cycle=cycle(end['sham'],i)
+                      copied=end['source_distance'][i]<.01
+                      distinct=end['source_distance'][i]>.1
+                      link=eligible and persistent and not sham_cycle
+                      ancestry[i]=ancestry[i] and link
+                      distinct_ancestry[i]=distinct_ancestry[i] and link and distinct
+                      results.append({'lineage':i+1,'founder':srcidx[i]+1,'destination':dstidx[i]+1,'eligible':eligible,'persistent':persistent,'sham_cycle':sham_cycle,'copy':copied,'distinct':distinct,'source_distance':end['source_distance'][i],'sham_distance':end['sham_distance'][i],'contrast':end['destination']['contrast'][i],'lag2':end['destination']['lag2'][i],'chain_success':ancestry[i],'distinct_chain_success':distinct_ancestry[i],'source_still_periodic':cycle(end['source'],i)})
+                  summary={'generation':gen,'source_start':source_start,'results':results,'block_calls':calls-start_calls,'block_sequence_evaluations':items-start_items,'replay_storage_bytes':sum(x.numel()*x.element_size() for x in tape) if tape else 0,'seconds':time.monotonic()-started}
+                  out['generations'].append({'summary':summary,'rows':rows})
+                  print('GEN',json.dumps(summary),flush=True)
+                  with open('qwen_cycle_generations.json','w') as f:json.dump(out,f,indent=2)
+                  # Every lineage proceeds, including failures; only descendants supply the next source.
+                  s,sp,spp=d.clone(),dp.clone(),dpp.clone()
+          run()
+          PY
+          python generations.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generations-${{ matrix.mode }}-${{ matrix.beta }}
+          path: qwen_cycle_generations.json
