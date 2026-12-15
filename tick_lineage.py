@@ -136,9 +136,9 @@ for case,d in enumerate(rng.choice(ds,size=8,replace=False)):
         if real==0:
             rows.append(dict(case=case,mode='local',amplitude=amp,source=r+1,rounded_to_zero=True));continue
         trials.append(('local',amp,r,st,real))
-    a,b=map(int,rng.choice(d,2,replace=False));q0=int(rng.integers(1,9))
-    na=advance(copy.deepcopy(base),[(q0*d+a,d)])
-    nb=advance(copy.deepcopy(base),[(q0*d+b,d)])
+    residue_a,residue_b=map(int,rng.choice(d,2,replace=False));q0=int(rng.integers(1,9))
+    na=advance(copy.deepcopy(base),[(q0*d+residue_a,d)])
+    nb=advance(copy.deepcopy(base),[(q0*d+residue_b,d)])
     _,Sa,Ca,Ha,Pa=sequence(na,seq)
     _,Sb,Cb,Hb,Pb=sequence(nb,seq)
     natural=Sb.astype(np.float64)-Sa.astype(np.float64)
