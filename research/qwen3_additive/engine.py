@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from collections import deque
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,14 +119,33 @@ class Session:
 
 
 class Qwen:
-    def __init__(self):
+    def __init__(self, answer_adapter=None):
         self.sha = recovery.verify_local_checkpoint()
         self.tok = AutoTokenizer.from_pretrained(MODEL)
         base = AutoModelForCausalLM.from_pretrained(
             MODEL, dtype=torch.float32, attn_implementation="eager")
         self.net = PeftModel.from_pretrained(base, str(recovery.ADAPTER)).eval().requires_grad_(False)
+        self.answer_adapter = answer_adapter
+        if answer_adapter:
+            self.net.load_adapter(str(answer_adapter), adapter_name="answer", is_trainable=False)
+            self.net.set_adapter("default")
+            self.net.eval().requires_grad_(False)
         end = self.net.generation_config.eos_token_id
         self.ends = set(end if isinstance(end, list) else [end]) | {self.tok.eos_token_id}
+
+    @contextmanager
+    def answer_weights(self):
+        if not self.answer_adapter:
+            with self.net.disable_adapter():
+                yield
+        else:
+            self.net.set_adapter("answer")
+            self.net.requires_grad_(False)
+            try:
+                yield
+            finally:
+                self.net.set_adapter("default")
+                self.net.requires_grad_(False)
 
     def encode(self, system, user):
         return self.tok.apply_chat_template(
@@ -141,7 +160,7 @@ class Qwen:
         ids = self.encode(system, user)
         t0 = time.perf_counter()
         trace = []
-        with (nullcontext() if protocol else self.net.disable_adapter()):
+        with (nullcontext() if protocol else self.answer_weights()):
             if mode == "base":
                 out = self.net.generate(ids, attention_mask=torch.ones_like(ids), do_sample=False,
                                         max_new_tokens=limit, pad_token_id=self.tok.eos_token_id)
@@ -196,9 +215,10 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=MODES, default="full")
     parser.add_argument("--limit", type=int, default=256)
     parser.add_argument("--trace", type=Path)
+    parser.add_argument("--answer-adapter", type=Path)
     args = parser.parse_args()
     torch.set_num_threads(2)
-    model = Qwen()
+    model = Qwen(args.answer_adapter)
     if args.pair:
         handoff = model.handoff(*args.pair)
         result = model.calculate(handoff, args.mode)

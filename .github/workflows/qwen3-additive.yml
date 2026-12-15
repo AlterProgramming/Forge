@@ -1,4 +1,4 @@
-name: Qwen3 0.6B additive research integration
+name: Qwen3 additive answer training and restart
 on:
   push:
     branches: [research/qwen3-06b-additive-20261215]
@@ -9,13 +9,13 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  fit:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        task: [train, restart]
     env:
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
@@ -36,13 +36,16 @@ jobs:
           python scripts/qwen_recovery_smoke.py --self-test
           python -m pip install -r research/qwen3_additive/requirements.txt
           python -m pip freeze > versions.txt
-      - name: Check replay, communication and matched ablations
-        run: python research/qwen3_additive/verify.py --shard ${{ matrix.shard }}
+      - name: Fit answer adapter or verify restart
+        run: python research/qwen3_additive/${{ matrix.task }}.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qwen3-additive-${{ matrix.shard }}
+          name: qwen3-${{ matrix.task }}
           path: |
-            trace-*.json
+            answer/
+            splits.json
+            fit.json
+            restart.json
             versions.txt
           retention-days: 30
