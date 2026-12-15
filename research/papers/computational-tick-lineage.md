@@ -1,6 +1,6 @@
 # Computational Tick Lineage: A Provisional Theory of the Evolution of Differences in Persistent Neural Dynamics
 
-Working paper 0.4 · 15 December 2026
+Working paper 0.5 · 15 December 2026
 
 **Status:** Living theoretical formulation and cumulative empirical research record; not a peer-reviewed or completed theory.
 
@@ -103,6 +103,22 @@ $
 Here $D$ is a declared distance or task-relevant contrast. The intervention and observable define the claim; a zero effect for one observable is not evidence of global absence. With a numerical tolerance and a prespecified horizon window, we can identify intervals of measurable influence and subsequent loss of influence. Restoration and matched sham interventions are needed to distinguish genuine loss of participation from an insensitive readout.
 
 An expression is both an observable event and a new input to future computation. A useful computational lineage may exhibit formation, participation, transformation and dissolution, without those phases necessarily occurring in a fixed order. The information produced by a computation may remain available in text or internal history after the computational process that produced it loses its influence. The expression experiments in Section 8 provide an initial intervention on this distinction; autonomous selective dissolution is not established.
+
+### Computational reorganization under architectural invariance
+
+A persistent system may reorganize the use of existing computational resources without adding or removing them. Architectural capacity and realized computational organization are distinct. Let \(G_t\) be an effective interaction graph estimated over a fixed observation window at lifetime tick \(t\), using matched inputs, phase and intervention protocols. Define
+
+$
+\mathcal R(t,\Delta)=\frac{d(G_t,G_{t+\Delta})}{\Delta}.
+$
+
+For a first implementation, use the mean absolute difference of aligned, normalized intervention-effect edge weights; report absolute effect magnitudes separately so normalization cannot hide global attenuation. Compare independent repeated windows at the same checkpoint to estimate the measurement noise floor. Match reset position, input distribution, observation duration and perturbation scale. Distinguish frozen-checkpoint comparisons from within-lifetime learning.
+
+Five forms of reorganization are proposed: recruitment (increased participation of existing resources), specialization (differentiation of regional roles), consolidation (persistence of formerly transient interactions), recomposition (participation of established computations in later computations), and dissolution (loss of established structures). Effective participation and pathway counts are descriptive proxies, not causal graphs. A pathway requires controlled intervention evidence; recomposition requires a test of the dependence of a later computation on an earlier one.
+
+Historical reports from the Original lifetime motivate this hypothesis: effective modules per region reportedly increased from 3.79 to 4.25, effective pathways from 12.77 to 16.75, and two-step chains by 27.2%, with unchanged architectural size. These figures are provisional until the source artifacts, definitions and matched-window controls are independently recovered. They are not new results of this paper.
+
+The fixed-shape continuation policy provides a prospective test: preserve each arm's existing dimensions and compare successive checkpoints within that arm. Across arms, control for size and intervention policy; do not treat the growth-policy boundary as an unchanged learning rule. A blinded fingerprint assay should test whether anonymous held-out windows can be assigned to their lifetime above chance using organizational features, excluding architecture size, clock and checkpoint identifiers. Split by checkpoint and input seed to avoid leakage.
 
 ### Relation to earlier work
 
@@ -285,7 +301,7 @@ A stronger test would compare preserving a measured state difference, transporti
 
 <!-- page -->
 
-## 9. Six conjectures and their tests
+## 9. Seven conjectures and their tests
 
 ### C1. Temporal heterogeneity
 
@@ -316,6 +332,10 @@ An earlier computation may help the frozen network perform a different, related 
 ### C6. Functional dissolution
 
 A computational difference may need to cease influencing an expression boundary while leaving its useful information accessible. Test a matched set of localized removal, relative-difference transfer, sham and restoration interventions at verified pre-emission roots. Compare subsequent expression and task-specific causal effects over a fixed native-tick budget. If selective removal only changes surface repetition, or if restoration fails to recover a lost useful effect, the proposed mechanism is not established.
+
+### C7. Reorganization under architectural invariance
+
+A persistent neural system can develop differentiated computational organization within a fixed architectural substrate. Test whether matched-checkpoint graph distances exceed within-checkpoint variability, whether changes persist across independent input seeds, and whether intervention-defined pathways predict later computational dependencies. Failure to exceed the noise floor, or disappearance under matched controls, weakens the conjecture.
 
 ### Cumulative development of the theory
 
@@ -348,6 +368,8 @@ A network can change which past state it reads, diverge substantially, and still
 **[E6]** [Expression boundary state transfer, run 49611092398](https://github.com/AlterProgramming/Forge/actions/runs/49611092398). [Intervention source](https://github.com/AlterProgramming/Forge/blob/241c04f99c5b58128186530d7ccc3e49efc923dd/experiments/rhythm_expression_boundary.py). Five of six jobs completed at inspection. Job IDs 152780297151 (trigonometry carry), 152780297736 (trigonometry fresh terminal), 152780298066 (arithmetic carry), 152780297681 (arithmetic fresh terminal), and 152780297841 (arithmetic full reset). Table 6 is calculated from WSE_MATH_EMIT log records; native end-of-generation probabilities are taken from sampled BOUNDARY records. The remaining job, 152780297698, is not included. The expression results are exploratory observations from two problems and one inherited checkpoint, and are not pooled with the modulo results.
 
 ### Revision record
+
+- **0.5 (15 December 2026):** Integrated computational reorganization rate, five organizational processes, matched-window controls, blinded lifetime fingerprint assay and conjecture C7. Preserved prior evidence and title; no new empirical claim or regenerated PDF.
 
 Version 0.1 established the provisional theory and research position. Version 0.2 added native-trace measurements and one-tick interventions ([commit 84f02c6](https://github.com/AlterProgramming/Forge/commit/84f02c6d0f868a277ff5b68b3ea615e7445704c1)). Version 0.3 added expression-boundary evidence ([commit bb57d41](https://github.com/AlterProgramming/Forge/commit/bb57d41c003c7449d110369780ce4823c63b48b5)). Version 0.4 restores the original full title and research position and incorporates functional dissolution into the foundational formulation. Existing evidence and limitations remain part of the cumulative record. The linked PDF is an archived version 0.2, not the current manuscript.
 
