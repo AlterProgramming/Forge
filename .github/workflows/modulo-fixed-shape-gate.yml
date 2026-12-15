@@ -8,7 +8,7 @@ permissions:
   actions: read
 concurrency:
   group: modulo-fixed-shape-gate-20261215
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   audit:
     name: ${{ matrix.arm }}
@@ -19,13 +19,13 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - {"arm":"original","ref":"d6fb3d109c8f796ec4427977503a2911fd9330d0","modules":"7","mode":"original","rate":"0","id":"16646417978","sha":"3cdbf69f205fbd87aecc7529eb7c6da3aa9871d03c3adb5ed590c37d047ad452","prev_id":"16518358802","prev_sha":"a2323fb7a5ab63dde73e0f7cc937eae1f5c08d51f7ce5790ad2ba3bd69b938a5"}
-          - {"arm":"oracle_rare","ref":"29312f0ef9bd3862b98a1451af640ccddad33c7d","modules":"7","mode":"oracle","rate":"0.03","id":"16646770816","sha":"a8e914b3881d5c331e97a2e309db298ad8b3e8d6304afcb90232efe2a508633b","prev_id":"16519253586","prev_sha":"31c66d853dcbc44dd7ef3e5722783b88a9a891a0b3f203a81e571a3638e05558"}
-          - {"arm":"oracle_zero","ref":"29312f0ef9bd3862b98a1451af640ccddad33c7d","modules":"7","mode":"oracle","rate":"0","id":"16646591554","sha":"778daf4269c894fe8284c20c698a15f82594b19cbf292d8bfea88c60f8257fbe","prev_id":"16519178738","prev_sha":"d500f8d970dcab6e01d654e53f4952e0470cc4104e8878bd113edcbcfdd63acf"}
+          - {"arm":"original","ref":"d6fb3d109c8f796ec4427977503a2911fd9330d0","modules":"7","mode":"original","rate":"0","id":"16646417978","sha":"3cdbf69f205fbd87aecc7529eb7c6da3aa9871d03c3adb5ed590c37d047ad452","prev_id":"16608013984","prev_sha":"f63cb91cafc38466e32181d1077394b0b1a0b8e5c8509df42e70e84451d2e28c"}
+          - {"arm":"oracle_rare","ref":"29312f0ef9bd3862b98a1451af640ccddad33c7d","modules":"7","mode":"oracle","rate":"0.03","id":"16646770816","sha":"a8e914b3881d5c331e97a2e309db298ad8b3e8d6304afcb90232efe2a508633b","prev_id":"16608748285","prev_sha":"f4b19d0f772ad359450394b2fa5c9682b9b4be5c711d205b50708b88d978de18"}
+          - {"arm":"oracle_zero","ref":"29312f0ef9bd3862b98a1451af640ccddad33c7d","modules":"7","mode":"oracle","rate":"0","id":"16646591554","sha":"778daf4269c894fe8284c20c698a15f82594b19cbf292d8bfea88c60f8257fbe","prev_id":"16608573734","prev_sha":"8a10b9a3b2d1d867d65b0a68729bada6bd6a7ff6f8e5baa443c0bdfbe7c3f74d"}
           - {"arm":"local_rare","ref":"e23e680d134968ad8eaf5b7717b45be8ce868f26","modules":"7","mode":"local","rate":"0.03","id":"16703470905","sha":"c3d3f44fd0a2b7d983ba24c4fd779172becb2b7597e1bc6d76a3cc9365a344f3","prev_id":"16646646287","prev_sha":"08212098bee57a8b76be8af2d3d6b7ec6458bc0dcf1870e99a87f7f1be453665"}
           - {"arm":"local_zero","ref":"e23e680d134968ad8eaf5b7717b45be8ce868f26","modules":"7","mode":"local","rate":"0","id":"16704474627","sha":"bbbe6986b8d849977d7586c28ab03da147ae00bd2e213664e096acd3200365e0","prev_id":"16646870544","prev_sha":"3deba83746c2dcf2fed04070a58887e5ef3b6a33c9ad3c9535a40eb9c8c38115"}
-          - {"arm":"prepared","ref":"3fb04c6d4179d16775fc8df08deccadc3248b4b7","modules":"33","mode":"extension","rate":"0.03","id":"16646581766","sha":"289b8aa317624671abb34cf75efafc34930425299a46466bba6bd71e5f0aaac9","prev_id":"16519659833","prev_sha":"13b9c761d63b103b78e502662328cd0576eef40a027caae3fd20ef8bf7a5cac7"}
-          - {"arm":"shuffled","ref":"3fb04c6d4179d16775fc8df08deccadc3248b4b7","modules":"32","mode":"extension","rate":"0.03","id":"16646194839","sha":"6c51526ab290243573fa8c2599819160a0e785a2fde5e241be9da5c2f599dfc7","prev_id":"16519844273","prev_sha":"a6b6f9b4025d3a88829598c0fb83300fd0d216138e32e9668f2666cc3ef5c5bc"}
+          - {"arm":"prepared","ref":"3fb04c6d4179d16775fc8df08deccadc3248b4b7","modules":"33","mode":"extension","rate":"0.03","id":"16646581766","sha":"289b8aa317624671abb34cf75efafc34930425299a46466bba6bd71e5f0aaac9","prev_id":"16608048731","prev_sha":"7553bcd00075471f5f92cbbad7ecf85ddd88dc23bf1273ec6bacda48b68acb95"}
+          - {"arm":"shuffled","ref":"3fb04c6d4179d16775fc8df08deccadc3248b4b7","modules":"32","mode":"extension","rate":"0.03","id":"16646194839","sha":"6c51526ab290243573fa8c2599819160a0e785a2fde5e241be9da5c2f599dfc7","prev_id":"16608976584","prev_sha":"39c7b598a006368af975a7befd2d8c319faba2232f885addad71ea40c7bb8566"}
     env:
       ARM: ${{ matrix.arm }}
       MODE: ${{ matrix.mode }}
