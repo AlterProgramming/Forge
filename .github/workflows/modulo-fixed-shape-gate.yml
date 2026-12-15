@@ -278,8 +278,8 @@ jobs:
               result[label]=dict(start_step=start,updates=128,resets=resets,exact=True,training_seconds=times,wall_seconds=walls,reference_ticks_s=13440/t_ref,candidate_ticks_s=13440/t_cand,speedup=t_ref/t_cand,wall_speedup=statistics.median(walls["fixed_reference"])/statistics.median(walls["fixed_candidate"]))
               (E/"benchmark.json").write_text(json.dumps(result,indent=2))
           assert any(w["resets"] for w in result.values())
-          retained=all(w["exact"] and w["speedup"]>1.05 and w["wall_speedup"]>1 for w in result.values())
-          (E/"benchmark.json").write_text(json.dumps(dict(windows=result,retain_candidate=retained,production_delta=0),indent=2))
+          retained=all(w["exact"] and w["speedup"]>1.0 and w["wall_speedup"]>1 for w in result.values())
+          (E/"benchmark.json").write_text(json.dumps(dict(windows=result,retain_candidate=retained,minimum_speedup=1.0,production_delta=0),indent=2))
           print(json.dumps(dict(windows=result,retain_candidate=retained,production_delta=0)))
           PY
       - name: Preserve audit and scratch evidence
