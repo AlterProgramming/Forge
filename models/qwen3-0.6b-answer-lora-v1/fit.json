@@ -1,0 +1,81 @@
+{
+  "selected": 24,
+  "metrics": [
+    {
+      "epoch": 0,
+      "validation_nll": 3.0717573165893555,
+      "validation_tokens": 96,
+      "correct": 52,
+      "train_candidate_nll": 3.3292672634124756
+    },
+    {
+      "epoch": 1,
+      "validation_nll": 2.23154354095459,
+      "validation_tokens": 96,
+      "correct": 55,
+      "train_candidate_nll": 2.2803850173950195
+    },
+    {
+      "epoch": 2,
+      "validation_nll": 2.006624460220337,
+      "validation_tokens": 96,
+      "correct": 55,
+      "train_candidate_nll": 2.0360541343688965
+    },
+    {
+      "epoch": 4,
+      "validation_nll": 1.7568811178207397,
+      "validation_tokens": 96,
+      "correct": 57,
+      "train_candidate_nll": 1.7964814901351929
+    },
+    {
+      "epoch": 8,
+      "validation_nll": 1.1939729452133179,
+      "validation_tokens": 96,
+      "correct": 63,
+      "train_candidate_nll": 1.2519116401672363
+    },
+    {
+      "epoch": 12,
+      "validation_nll": 1.1206809282302856,
+      "validation_tokens": 96,
+      "correct": 66,
+      "train_candidate_nll": 1.0615702867507935
+    },
+    {
+      "epoch": 16,
+      "validation_nll": 1.1537247896194458,
+      "validation_tokens": 96,
+      "correct": 68,
+      "train_candidate_nll": 0.9645361304283142
+    },
+    {
+      "epoch": 20,
+      "validation_nll": 1.1366926431655884,
+      "validation_tokens": 96,
+      "correct": 69,
+      "train_candidate_nll": 0.88676917552948
+    },
+    {
+      "epoch": 24,
+      "validation_nll": 1.0156291723251343,
+      "validation_tokens": 96,
+      "correct": 72,
+      "train_candidate_nll": 0.8310834765434265
+    }
+  ],
+  "rank": 16,
+  "seed": 126,
+  "feature_scale": 7.930885314941406,
+  "train": 288,
+  "validation": 37,
+  "test": 40,
+  "parameters": 65536,
+  "candidates": 608,
+  "model": "Qwen/Qwen3-0.6B",
+  "base_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "communication_sha": "4ea165d25f8e4e11f8a306ddee3d27558043051699e969cd13ad251db6e8143f",
+  "seconds": 60.79271274400003,
+  "sha256": "4b4718dc4ec4eb1c852353d1c4c76136c37cc153783166585581ce843f710daa"
+}

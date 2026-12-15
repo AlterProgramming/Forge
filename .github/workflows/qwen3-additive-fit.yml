@@ -1,0 +1,46 @@
+name: Qwen3 additive answer training and restart
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [train, restart]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: research/qwen3_additive/requirements.txt
+      - name: Recover Git weights and install CPU runtime
+        run: |
+          python scripts/qwen_recovery_smoke.py --self-test
+          python -m pip install -r research/qwen3_additive/requirements.txt
+          python -m pip freeze > versions.txt
+      - name: Fit answer adapter or verify restart
+        run: python research/qwen3_additive/${{ matrix.task }}.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen3-${{ matrix.task }}
+          path: |
+            answer/
+            splits.json
+            fit.json
+            restart.json
+            versions.txt
+          retention-days: 30

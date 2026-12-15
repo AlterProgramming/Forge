@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import qwen_recovery_smoke as recovery
 
 MODEL = "Qwen/Qwen3-0.6B"
+REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
 MODES = ("base", "wse", "fresh", "centered", "routed", "full", "silent")
 SYSTEM = "Follow the user's instructions precisely. Return only the requested answer."
 # Same endpoints for all recurrent controls. Vary phase inside each 105-tick period.
@@ -121,9 +122,9 @@ class Session:
 class Qwen:
     def __init__(self, answer_adapter=None):
         self.sha = recovery.verify_local_checkpoint()
-        self.tok = AutoTokenizer.from_pretrained(MODEL)
+        self.tok = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
         base = AutoModelForCausalLM.from_pretrained(
-            MODEL, dtype=torch.float32, attn_implementation="eager")
+            MODEL, revision=REVISION, dtype=torch.float32, attn_implementation="eager")
         self.net = PeftModel.from_pretrained(base, str(recovery.ADAPTER)).eval().requires_grad_(False)
         self.answer_adapter = answer_adapter
         if answer_adapter:
@@ -176,6 +177,7 @@ class Qwen:
                         break
                     ids = torch.cat((ids, torch.tensor([[token]])), dim=1)
         return dict(system=system, prompt=user, mode=mode, adapter=protocol, ids=tokens,
+                    answer_adapter=bool(self.answer_adapter and not protocol),
                     text=self.tok.decode(tokens, skip_special_tokens=True).strip(),
                     ended=tokens[-1] in self.ends, ticks=len(trace)*105, trace=trace,
                     seconds=time.perf_counter()-t0)
