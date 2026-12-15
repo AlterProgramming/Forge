@@ -1,0 +1,63 @@
+name: WSE direct participation and recovery
+on:
+  push:
+    branches: [research/wse-direct-participation-20261215]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - seed: 0
+            artifact: 16651678812
+            sha: e3995d2706dbdc67273e5267157766053a74775076911598b33cabfbb854e1f7
+          - seed: 1
+            artifact: 16651312587
+            sha: c711adb755f6a166ba4fa1fcaec2e44756ce2e3beb317cfec122aa9fb9670450
+          - seed: 2
+            artifact: 16652208640
+            sha: feb2fbf9bbf6fee7c1d11b3ae0f4e3ab277aee9f407434d7057927acb486e24d
+          - seed: 3
+            artifact: 16652374762
+            sha: d71df9d2869c34eb9615d0f90552b3ac83c979d3e32a907ca34f50caa6a4fa6e
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Recover exact WSE checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/${{ github.repository }}/actions/artifacts/${{ matrix.artifact }}/zip > previous.zip
+          echo "${{ matrix.sha }}  previous.zip" | sha256sum -c -
+          mkdir previous
+          unzip -j previous.zip lineage_preserve_240.pt lineage_results.json -d previous
+      - name: Install CPU runtime
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install 'transformers>=4.51,<5' accelerate safetensors huggingface_hub
+          pip freeze > requirements-run.txt
+      - name: Execute paired developmental restoration experiment
+        run: |
+          set -o pipefail
+          python -u experiments/qwen-developmental-degeneracy/wse_direct_participation.py --seed ${{ matrix.seed }} --b-steps 160 --restore 80 2>&1 | tee run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wse-direct-${{ matrix.seed }}
+          path: |
+            inheritance_results.json
+            inheritance_splits.json
+            B_*.pt
+            run.log
+            requirements-run.txt
