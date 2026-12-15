@@ -1,0 +1,113 @@
+name: Actions runtime cache qualification
+on:
+  push:
+    branches: [research/actions-runtime-cache-20261215]
+    paths: ['.github/workflows/actions-runtime-cache.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  OMP_NUM_THREADS: '2'
+  MKL_NUM_THREADS: '2'
+  TOKENIZERS_PARALLELISM: 'false'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+jobs:
+  cold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+      install_seconds: ${{ steps.install.outputs.seconds }}
+      save_seconds: ${{ steps.save-time.outputs.seconds }}
+    steps:
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11'
+      - name: Cold install (same dependency specification as six-region answer availability)
+        id: install
+        shell: bash
+        run: |
+          set -euo pipefail
+          start=$(date +%s%N)
+          python -m venv .ci-venv
+          .ci-venv/bin/python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          .ci-venv/bin/python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+          echo "seconds=$(python -c "print(($(date +%s%N)-$start)/1e9)")" >> "$GITHUB_OUTPUT"
+      - name: Verify exact environment and CPU deterministic smoke test
+        id: verify
+        run: |
+          set -euo pipefail
+          .ci-venv/bin/python -m pip check
+          .ci-venv/bin/python -m pip freeze | LC_ALL=C sort > deps.txt
+          .ci-venv/bin/python - <<'PY' > smoke.txt
+          import torch, transformers, peft, numpy, numba, math_verify, accelerate, safetensors
+          torch.set_num_threads(2)
+          x=torch.arange(256,dtype=torch.float32).reshape(16,16)/256
+          print(torch.__version__,transformers.__version__,peft.__version__,numpy.__version__,numba.__version__)
+          print((x @ x.T).numpy().tobytes().hex())
+          PY
+          digest=$(cat deps.txt smoke.txt | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          du -sh .ci-venv
+          date +%s%N > cache-start.txt
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci-venv
+          key: forge-six-region-env-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Measure cache publication
+        id: save-time
+        run: |
+          echo "seconds=$(python -c "print(($(date +%s%N)-$(cat cache-start.txt))/1e9)")" >> "$GITHUB_OUTPUT"
+  warm:
+    needs: cold
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11'
+      - run: date +%s%N > cache-start.txt
+      - uses: actions/cache/restore@v4
+        id: restore
+        with:
+          path: .ci-venv
+          key: forge-six-region-env-test-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - name: Verify warm environment and publish measured comparison
+        env:
+          HIT: ${{ steps.restore.outputs.cache-hit }}
+          EXPECTED: ${{ needs.cold.outputs.digest }}
+          COLD_SECONDS: ${{ needs.cold.outputs.install_seconds }}
+          SAVE_SECONDS: ${{ needs.cold.outputs.save_seconds }}
+        run: |
+          set -euo pipefail
+          test "$HIT" = true
+          restore_seconds=$(python -c "print(($(date +%s%N)-$(cat cache-start.txt))/1e9)")
+          .ci-venv/bin/python -m pip check
+          .ci-venv/bin/python -m pip freeze | LC_ALL=C sort > deps.txt
+          .ci-venv/bin/python - <<'PY' > smoke.txt
+          import torch, transformers, peft, numpy, numba, math_verify, accelerate, safetensors
+          torch.set_num_threads(2)
+          x=torch.arange(256,dtype=torch.float32).reshape(16,16)/256
+          print(torch.__version__,transformers.__version__,peft.__version__,numpy.__version__,numba.__version__)
+          print((x @ x.T).numpy().tobytes().hex())
+          PY
+          digest=$(cat deps.txt smoke.txt | sha256sum | cut -d' ' -f1)
+          test "$digest" = "$EXPECTED"
+          python - "$restore_seconds" <<'PY' | tee benchmark.json
+          import os, sys, json
+          cold=float(os.environ["COLD_SECONDS"])
+          save=float(os.environ["SAVE_SECONDS"])
+          warm=float(sys.argv[1])
+          print(json.dumps(dict(cold_install_seconds=cold,cache_save_seconds=save,warm_restore_seconds=warm,setup_speedup=cold/warm,seconds_saved_per_warm_job=cold-warm,cache_hit=True,environment_and_cpu_smoke_digest_equal=True),indent=2))
+          PY
+          cat benchmark.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-cache-benchmark
+          path: |
+            benchmark.json
+            deps.txt
+          if-no-files-found: error
