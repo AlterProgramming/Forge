@@ -1,4 +1,4 @@
-name: Learned belief communication v2
+name: Learned belief communication v2 stabilized
 on:
   push:
     branches: ['research/modulo-learned-all-to-all-20261215']
