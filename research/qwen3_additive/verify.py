@@ -38,7 +38,7 @@ def check(net):
     visible[2] = False
     old = torch.ones(6, 1024)
     history = [(10, visible, old), (17, visible, 2*old)]
-    msg, edges = route(history, visible, [0]*6, [[28, 28]]*6, 3, 20)
+    msg, edges = route(history, visible, [0]*6, torch.full((6, 2), 28), 3, 20)
     assert edges and all(e[1] == 10 and e[0] != 2 and e[2] != 2 for e in edges)
     assert msg[0, 0] == 1 and msg[2, 0] == 0
     with net.net.disable_adapter():

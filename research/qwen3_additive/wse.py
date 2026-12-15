@@ -52,7 +52,7 @@ def shared_bind(r,continuation,carry):
     r.s=new;r.norm=core.norm;r.head=head
     r._core=core;r._idx=next(i for i,b in enumerate(core.layers) if b is r.layer)
     r._common=common
-    for bank in ("rec_bank","suffix_bank"):
+    for bank in ("rec_bank","suffix_bank","reference_bank"):
         if hasattr(r,bank):
             cache,n=getattr(r,bank);n=min(n,common,ids.shape[1]-1);crop(cache,n);setattr(r,bank,(cache,n))
 
