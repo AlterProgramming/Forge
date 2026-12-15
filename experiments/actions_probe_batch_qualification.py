@@ -42,7 +42,7 @@ class Candidate:
             h=torch.cat([pr.h[path][:,pr.start:] for path in group],dim=0)+.05*state
             try:
                 for b in r._core.layers[r._idx:]:h=acc.block(r,b,h,pr.start,cache)
-                zz=r.head(r.norm(h.to(next(r.norm.parameters()).dtype))[:,-1,:])[:,-1,:].float()
+                zz=r.head(r.norm(h.to(next(r.norm.parameters()).dtype))[:,-1:,:])[:,-1,:].float()
                 assert torch.isfinite(zz).all()
                 ll=zz.log_softmax(-1)
                 for i,path in enumerate(group):
@@ -111,6 +111,7 @@ def main():
                         (OUT/"rows.json").write_text(json.dumps(rows,indent=2))
                 except Exception as e:
                     rows.append(dict(region=k,slot=slot_index,mode=mode,error=repr(e)))
+                    import traceback;traceback.print_exc()
                     print("PROBE_ERROR",repr(e),flush=True)
                 finally:
                     if "candidate" in locals():del candidate
