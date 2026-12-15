@@ -1,0 +1,52 @@
+name: Frozen V3 causal anchor audit
+on:
+  push:
+    branches: ['research/modulo-learned-all-to-all-20261215']
+    paths: ['.github/workflows/modulo-dialogue-anchor.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {seed: 17, artifact: '16912455396', sha: 'bfffbe8dc0e64b2880c99549025ee596a5490a209c0db59d5ebcdb56d4497537'}
+          - {seed: 29, artifact: '16911833735', sha: '4fc82f282f3aaca613ee75f7f9bfa20fe0d2c94742cdc809e25c5771049a3fa8'}
+          - {seed: 43, artifact: '16912041069', sha: '307ee071d38c58cf719151a8972fcf1340b9a3bb30dfaa93adcf6e63bda4b0c5'}
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      PYTHONUNBUFFERED: '1'
+      HORIZON: '1000'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5
+      - name: Restore exactly the prior trained weights
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+          SHA: ${{ matrix.sha }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT/zip" > parent.zip
+          echo "$SHA  parent.zip" | sha256sum -c -
+          python -m zipfile -e parent.zip parent
+          test -f parent/dialogue_memory.pt
+          test -f parent/specialists.pt
+      - name: Evaluate original and four anchor interventions
+        run: python -u audit_dialogue_anchor.py --seed ${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dialogue-anchor-${{ matrix.seed }}
+          path: anchor_audit/
+          if-no-files-found: warn
