@@ -1,0 +1,207 @@
+name: Nonblocking observations and parallel exact replay
+on:
+  push:
+    branches: [research/actions-probe-batching-20261215]
+    paths: ['.github/workflows/actions-observation-replay.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11'
+      - uses: actions/cache/restore@v4
+        id: runtime
+        with:
+          path: .ci-venv
+          key: forge-six-region-ubuntu2404-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-torch280-tf4573-peft0180-np226-nb0612-mv090-v1
+      - name: Install CPU model dependencies only on cache miss
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .ci-venv
+          .ci-venv/bin/python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          .ci-venv/bin/python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Verify runtime
+        run: |
+          .ci-venv/bin/python -m pip check
+          .ci-venv/bin/python -m pip freeze | LC_ALL=C sort > runtime-lock.txt
+          echo "$PWD/.ci-venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.runtime.outputs.cache-hit != 'true'
+        with:
+          path: .ci-venv
+          key: forge-six-region-ubuntu2404-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-torch280-tf4573-peft0180-np226-nb0612-mv090-v1
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - name: Execute all ticks with read-only observation capture
+        run: |
+          set -o pipefail
+          python -u experiments/actions_observation_replay.py capture | tee capture.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: observation-capture
+          path: |
+            observation_capture/
+            answer_availability_results/report.json
+            capture.log
+          if-no-files-found: error
+  replay:
+    needs: capture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        mode: ['serial', '0', '1', '2']
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11'
+      - uses: actions/cache/restore@v4
+        id: runtime
+        with:
+          path: .ci-venv
+          key: forge-six-region-ubuntu2404-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-torch280-tf4573-peft0180-np226-nb0612-mv090-v1
+      - name: Install CPU model dependencies only on cache miss
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .ci-venv
+          .ci-venv/bin/python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          .ci-venv/bin/python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Verify runtime
+        run: |
+          .ci-venv/bin/python -m pip check
+          .ci-venv/bin/python -m pip freeze | LC_ALL=C sort > runtime-lock.txt
+          echo "$PWD/.ci-venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.runtime.outputs.cache-hit != 'true'
+        with:
+          path: .ci-venv
+          key: forge-six-region-ubuntu2404-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-torch280-tf4573-peft0180-np226-nb0612-mv090-v1
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - uses: actions/download-artifact@v4
+        with:
+          name: observation-capture
+          path: captured
+      - name: Recover recorded states
+        run: cp -r captured/observation_capture .
+      - name: Evaluate all recorded observations in assigned slots
+        run: |
+          set -o pipefail
+          python -u experiments/actions_observation_replay.py "${{ matrix.mode }}" | tee replay.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: observation-replay-${{ matrix.mode }}
+          path: |
+            observation_replay/
+            replay.log
+          if-no-files-found: error
+  compare:
+    needs: [capture, replay]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: evidence
+          pattern: observation-*
+      - name: Compare complete observations and timing
+        run: |
+          python - <<'PY'
+          import json, pathlib, math
+          root=pathlib.Path("evidence")
+          def load(mode,name):
+              p=list((root/("observation-replay-"+mode)).rglob(name))
+              assert len(p)==1,(mode,name,p)
+              return json.loads(p[0].read_text())
+          cap=json.loads(next((root/"observation-capture").rglob("capture.json")).read_text())
+          modes=["serial","0","1","2"]
+          rows={m:load(m,"rows.json") for m in modes}
+          timing={m:load(m,"timing.json") for m in modes}
+          n=cap["observations"]
+          assert all(len(rows[m])==n for m in modes)
+          assert all([{k:r[k] for k in ("tick","offset","token_index")} for r in rows[m]]==cap["positions"] for m in modes)
+          mismatches=[]; max_abs_probability=0.; ranks_equal=True
+          for i,base in enumerate(rows["serial"]):
+              combined=[rows[m][i]["quantities"][0] for m in modes[1:]]
+              if combined!=base["quantities"]: mismatches.append(i)
+              for a,b in zip(base["quantities"],combined):
+                  ranks_equal &= (a["pooled_rank"],a["pooled_winner"],a["baseline_rank"],a["baseline_winner"])==(b["pooled_rank"],b["pooled_winner"],b["baseline_rank"],b["baseline_winner"])
+                  for x,y in zip(a["models"],b["models"]):
+                      ranks_equal &= (x["rank"],x["winner"],x["first_token_rank"],x["greedy_prefix"],x["baseline_rank"],x["baseline_winner"])==(y["rank"],y["winner"],y["first_token_rank"],y["greedy_prefix"],y["baseline_rank"],y["baseline_winner"])
+                      for key in ("candidates","baseline_candidates"):
+                          max_abs_probability=max(max_abs_probability,max(abs(x[key][k]-y[key][k]) for k in x[key]))
+          serial=timing["serial"]; workers=[timing[m] for m in modes[1:]]
+          report=dict(capture=cap,serial=serial,workers=workers,all_observation_positions_equal=True,
+              exact_observations=not mismatches,mismatching_snapshots=mismatches,ranks_equal=ranks_equal,
+              max_abs_probability=max_abs_probability,probe_parallel_speedup=serial["probe_seconds"]/max(w["probe_seconds"] for w in workers),
+              replay_elapsed_speedup=serial["elapsed_seconds"]/max(w["elapsed_seconds"] for w in workers),
+              aggregate_worker_seconds=sum(w["elapsed_seconds"] for w in workers),
+              scope="Process time including imports, not queue, artifact transfers or runner provisioning; actual job wall time separately visible")
+          pathlib.Path("observation-comparison.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          assert not mismatches,"cross-runner exactness gate failed"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: observation-comparison
+          path: observation-comparison.json
+          if-no-files-found: warn
