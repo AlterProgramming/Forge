@@ -2,13 +2,13 @@
 
 *History access, routing, and prediction in a persistent neural network*
 
-Working paper 0.2 · 14 December 2026
+Working paper 0.3 · 15 December 2026
 
-[PDF](computational-tick-lineage.pdf) · [Data and reproduction guide](computational-tick-lineage/README.md)
+[PDF of version 0.2](computational-tick-lineage.pdf) · [Data and reproduction guide](computational-tick-lineage/README.md)
 
 ### Abstract
 
-When two executions of a neural network receive identical future inputs, how does a difference in their past reach a later answer? We follow that difference through 1,680 native ticks in two frozen checkpoints of a modular-arithmetic network. Of 320 local perturbations, 108 altered both the choice of a past state and the choice of a communication route. In every one of those pairs, the history index changed first. The route changed a median of 102.5 ticks later. In 23 late events, restoring the original index in a one-tick reconstruction reduced the median distance between the two regional states from 0.01575 to $7.97\times10^{-7}$. Only 48 of the 108 pairs produced a different decoded answer. Of 70 changed answers, two became correct and four became incorrect. A further 64 paired histories show how local differences can grow during global contraction. We call the measured trajectory of a difference its **computational tick lineage**. The evidence links a history read to an immediate state change and leaves its contribution to useful computation open.
+When two executions of a neural network receive identical future inputs, how does a difference in their past reach a later answer? We follow that difference through 1,680 native ticks in two frozen checkpoints of a modular-arithmetic network. Of 320 local perturbations, 108 altered both the choice of a past state and the choice of a communication route. In every one of those pairs, the history index changed first. The route changed a median of 102.5 ticks later. In 23 late events, restoring the original index in a one-tick reconstruction reduced the median distance between the two regional states from 0.01575 to $7.97\times10^{-7}$. Only 48 of the 108 pairs produced a different decoded answer. Of 70 changed answers, two became correct and four became incorrect. A further 64 paired histories show how local differences can grow during global contraction. We call the measured trajectory of a difference its **computational tick lineage**. The evidence links a history read to an immediate state change and leaves its contribution to useful computation open. A separate language-generation assay shows that removing copied terminal residuals reduces repetition without restoring correctness. We introduce functional dissolution as a conjecture about the selective loss of causal influence, distinct from erasing retained information.
 
 ## 1. A difference that took 630 ticks to reach an answer
 
@@ -195,7 +195,55 @@ Two further protocols examined this question [E2, E3]. In the first, histories h
 
 <!-- page -->
 
-## 8. Five conjectures and their tests
+## 8. Expression and the selective dissolution of computation
+
+The preceding assays follow differences that persist, spread or reappear. A complementary question is whether a difference must sometimes cease to influence a later computation. A state can be retained without remaining an effective cause of every subsequent transition.
+
+### An expression boundary
+
+We examined a separate six-backbone language system driven by the inherited 463,365,000-tick checkpoint [E4–E6]. Its accelerated implementation updates terminal token positions while freezing historical regional positions. At an emission, the shared text prefix is retokenized for each backbone, and the old terminal regional residual is copied into newly created or retokenized positions. If $c$ is the length of the unchanged token prefix and $s^-$ is the pre-emission residual, the carry policy assigns $s^+_j=s^-_{\mathrm{last}}$ for $j\ge c$. The frozen backbone subsequently reads the updated text and its regional residual.
+
+We compared carry with a fresh-terminal policy, which sets $s^+_j=0$ for $j\ge c$ while preserving residuals at unchanged positions, and a full-reset control, which removes all regional residuals at each emission. All three retain the textual prefix, native scheduler, model weights, routed update policy and greedy pooling. Full reset also invalidates caches for the changed historical residuals. The interventions do not use the answer, modify the vocabulary readout, or penalize repetition.
+
+### Observations
+
+In eight prior audits of two problems, each trajectory reached 512 expression decisions and developed a short repeated suffix, including the four disconnected runs [E4]. In a separate fork assay, suspending recurrent layer calls left the next 96 expression decisions unchanged in two cases that ordinarily invoked those layers [E5]. These findings distinguish continuing internal activity from an observable contribution to expression.
+
+| Problem and policy | Repeated 8-grams | First short cycle (tick) |
+|:---|---:|---:|
+| Trigonometry, carry | 67.47% | 45,675 |
+| Trigonometry, fresh terminal | 49.40% | None detected |
+| Arithmetic, carry | 35.74% | 96,075 |
+| Arithmetic, fresh terminal | 15.26% | 114,450 |
+| Arithmetic, full reset | 15.26% | 114,450 |
+
+**Table 6.** Five completed trajectories from E6, as inspected on 15 December. Each reached 256 emitted fragments, 134,400 native ticks and 1,280 transformer layer invocations. Repeated 8-gram fraction is one minus the number of distinct contiguous eight-fragment windows divided by the number of windows. A short cycle is four consecutive identical blocks of one to sixteen fragments. The sixth job (trigonometry, full reset) was still running at inspection.
+
+The fresh-terminal arithmetic trajectory formed an equation, substituted values, attempted simplification, and concluded with 24 miles instead of the correct 16. It then repeated newlines. Carry instead repeatedly asserted a total of 68. The maximum sampled six-backbone mean native end-of-generation probability rose from 0.218% under carry to 2.722% under fresh terminal and 2.865% under full reset. None terminated naturally, and none of the five completed trajectories answered correctly. The trigonometry fresh-terminal condition repeated an erroneous sentence despite avoiding the short-cycle criterion.
+
+Fresh-terminal and full-reset arithmetic trajectories produced identical emitted fragment sequences across the 256 decisions. Retaining historical residuals therefore did not distinguish these outputs under this intervention. This does not establish that those residuals contain no information or have no causal effects on internal states.
+
+<!-- page -->
+
+### Functional lifetime and expression
+
+The experiments motivate a distinction between physical persistence, informational availability and causal participation. A retained difference may lose its influence on one readout while continuing to affect another. Conversely, a repeated state may impede the formation of a useful successor. We call the conjectured reduction of a structure's task-relevant causal influence **functional dissolution**. It need not mean erasure of the underlying values.
+
+For a specified localized state intervention $U$, matched continuation and future observable $Y$, define an effect at horizon $h$ by
+
+$
+A_U(t,h;Y)=D\big(Y_{t+h}^{\mathrm{intact}},Y_{t+h}^{\mathrm{intervened}}\big).
+$
+
+Here $D$ is a declared distance or task-relevant contrast. The intervention and observable define the claim; a zero effect for one observable is not evidence of global absence. With a numerical tolerance and a prespecified horizon window, we can identify intervals of measurable influence and subsequent loss of influence. Restoration and matched sham interventions are needed to distinguish genuine loss of participation from an insensitive readout.
+
+An expression is both an observable event and a new input to future computation. A useful computational lineage may exhibit formation, participation, transformation and dissolution, without those phases necessarily occurring in a fixed order. The information produced by a computation may remain available in text or internal history after the computational process that produced it loses its influence. This is a proposed distinction, not evidence of autonomous selective dissolution.
+
+A stronger test would compare preserving a measured state difference, transporting that difference into the newly bound representation, selectively removing it and restoring it. The experimental roots must share the same emitted prefix, tick phase, future inputs and caches where valid. Gold answers should be used only after generation. Measure effects on subsequent token distributions, task-relevant intermediate results, answer accessibility and termination alongside state distances. A useful intervention must improve meaningful continuation, not merely exchange one repetition pattern for another.
+
+<!-- page -->
+
+## 9. Six conjectures and their tests
 
 ### C1. Temporal heterogeneity
 
@@ -223,9 +271,13 @@ An additive response gives $I_t=0$. A reproducible departure above numerical err
 
 An earlier computation may help the frozen network perform a different, related computation. A decisive test needs held-out task families, matched exposure and compute, and a candidate state whose removal abolishes the advantage and whose restoration recovers it. Neither the observed timing nor the mixed specificity results establish that capability.
 
-## 9. Conclusion
+### C6. Functional dissolution
 
-A network can change which past state it reads, diverge substantially, and still return the same answer. It can also expose identical vectors for nine ticks while retaining different histories. Measuring these paths tells us where to intervene next.
+A computational difference may need to cease influencing an expression boundary while leaving its useful information accessible. Test a matched set of localized removal, relative-difference transfer, sham and restoration interventions at verified pre-emission roots. Compare subsequent expression and task-specific causal effects over a fixed native-tick budget. If selective removal only changes surface repetition, or if restoration fails to recover a lost useful effect, the proposed mechanism is not established.
+
+## 10. Conclusion
+
+A network can change which past state it reads, diverge substantially, and still return the same answer. It can also expose identical vectors for nine ticks while retaining different histories. Measuring these paths tells us where to intervene next. The separate expression assay also suggests that persistence alone is an insufficient objective: the conditions under which an earlier computation ceases to participate warrant direct causal measurement.
 
 **The fundamental experimental unit is the native tick. The object of study is the evolving organization of computation, not merely its output.**
 
@@ -240,6 +292,12 @@ A network can change which past state it reads, diverge substantially, and still
 **[E2]** [Crossed histories, run 49422163998](https://github.com/AlterProgramming/Forge/actions/runs/49422163998). [Protocol](https://github.com/AlterProgramming/Forge/blob/9bcea623e1c5cb7d703efdb4c01d6373985c72a0/temporal_specificity.py). Seeds 721–724, 12 cases per job, exposure counts 1, 2, 4, 8, 16, 32 and 64, followed by 0, 1, 4 or 16 unrelated examples. Quotient exclusion applies to the exposure history only.
 
 **[E3]** [History ordering, run 49420848656](https://github.com/AlterProgramming/Forge/actions/runs/49420848656). [Protocol](https://github.com/AlterProgramming/Forge/blob/c9800516f230c2e8f1ec060d107a6d3c83bf272f/temporal_yield.py). Seeds 611–614, eight cases and four queries per job. Related and distractor blocks had equal length, drawn from 1, 4, 16 or 64 examples. Suffix lengths were 0, 4 or 16. The clock-aligned reset received no history computation.
+
+**[E4]** [Six-model expression audit, run 49587434416](https://github.com/AlterProgramming/Forge/actions/runs/49587434416). [Audit source](https://github.com/AlterProgramming/Forge/blob/a7404acc57c45d9e0c77cfac79d7e6f2c36d1c4f/experiments/rhythm_expression_audit.py). Eight trajectories, two mathematical problems, routed and disconnected arms, original and centered residual variants. Each used 512 decisions and 525 native ticks per decision.
+
+**[E5]** [Expression causal forks, run 49183792296](https://github.com/AlterProgramming/Forge/actions/runs/49183792296). [Fork source](https://github.com/AlterProgramming/Forge/blob/5a14563e62089e942885e10e15910b761a42e242/experiments/rhythm_expression_causal_forks.py). Four reconstructed roots, six policies, 96 continuation decisions per policy. Root logit equality was verified across policies; historical prefix replay was imperfect in two cases. These are local counterfactuals, not independent task trials.
+
+**[E6]** [Expression boundary state transfer, run 49611092398](https://github.com/AlterProgramming/Forge/actions/runs/49611092398). [Intervention source](https://github.com/AlterProgramming/Forge/blob/241c04f99c5b58128186530d7ccc3e49efc923dd/experiments/rhythm_expression_boundary.py). Five of six jobs completed at inspection. Job IDs 152780297151 (trigonometry carry), 152780297736 (trigonometry fresh terminal), 152780298066 (arithmetic carry), 152780297681 (arithmetic fresh terminal), and 152780297841 (arithmetic full reset). Table 6 is calculated from WSE_MATH_EMIT log records; native end-of-generation probabilities are taken from sampled BOUNDARY records. The remaining job, 152780297698, is not included. The expression results are exploratory observations from two problems and one inherited checkpoint, and are not pooled with the modulo results.
 
 ### Verification and limits
 
