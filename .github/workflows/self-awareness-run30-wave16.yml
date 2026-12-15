@@ -1,0 +1,53 @@
+name: Qwen self awareness run 30 wave 16
+on:
+  push:
+    branches: ['research/qwen-self-awareness-run30-wave16-20261215']
+    paths: ['.github/workflows/self-awareness-run30-wave16.yml']
+jobs:
+  study:
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        seed: [151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OMP_NUM_THREADS: '4'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      HF_HUB_DISABLE_PROGRESS_BARS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install transformers==4.51.3 scipy==1.15.3
+      - run: python -m py_compile experiments/qwen_self_awareness_run30_wave16.py experiments/compile_self_awareness_run30.py
+      - run: python -u experiments/qwen_self_awareness_run30_wave16.py --seed ${{ matrix.seed }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: self-awareness-run30-${{ matrix.seed }}
+          path: run30-*.json
+  compile:
+    needs: study
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: self-awareness-run30-*
+          path: wave-results
+      - run: python experiments/compile_self_awareness_run30.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: run30-wave-report
+          path: wave-report/
