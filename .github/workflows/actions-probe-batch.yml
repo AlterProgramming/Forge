@@ -1,8 +1,8 @@
-name: Actual six-region numeric probe acceleration qualification
+name: Actual six-region numeric probe acceleration qualification v2
 on:
   push:
     branches: [research/actions-probe-batching-20261215]
-    paths: ['.github/workflows/actions-probe-batch.yml']
+    paths: ['.github/workflows/actions-probe-batch.yml', 'experiments/actions_probe_batch_qualification.py']
   workflow_dispatch:
 permissions:
   contents: read
