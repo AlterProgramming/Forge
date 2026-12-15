@@ -177,13 +177,13 @@ class Protocol(nn.Module):
             dphase=phase[:,None,:,:].expand(-1,E,-1,-1)
             accept=self.accept(torch.cat([decoded,dest,saddr,daddr,dctx,dphase],-1)).squeeze(-1)
             # Positive weights with learned magnitude; an unselected edge contributes exactly zero.
-            weight=sel*torch.exp(accept.clamp(-8,8))
-            keep=torch.exp(self.keep(local).clamp(-8,8))
+            weight=sel*torch.exp(accept.clamp(-3,3))
+            keep=torch.exp(self.keep(local).clamp(-3,3))
             lp=p[:,self.partner]
-            lw=torch.exp(self.local(torch.cat([p,lp,ctx],-1)).clamp(-8,8))
+            lw=torch.exp(self.local(torch.cat([p,lp,ctx],-1)).clamp(-3,3))
             denom=keep+lw+weight.sum(1).unsqueeze(-1)
             newp=(keep*p+lw*lp+(weight.unsqueeze(-1)*decoded).sum(1))/denom
-            incoming=(weight.unsqueeze(-1)*decoded).sum(1)/(weight.sum(1).unsqueeze(-1)+1e-8)
+            incoming=(weight.unsqueeze(-1)*decoded).sum(1)/(weight.sum(1).unsqueeze(-1)+1.)
             mass=sel.sum(1).unsqueeze(-1)
             u=torch.cat([p,incoming,phase,mass],-1)
             ctx=self.dialogue(u.reshape(b*E,-1),ctx.reshape(b*E,-1)).reshape(b,E,-1)
@@ -240,7 +240,8 @@ for step in range(1,a.steps+1):
     weight=torch.linspace(.15,1.,a.ticks)
     # Modest transmission price: silence is genuinely available, no prescribed edges.
     loss=(nll*weight[None,:,None]).mean()+.012*route.sum((-1,-2)).mean()/R
-    opt.zero_grad();loss.backward();nn.utils.clip_grad_norm_(net.parameters(),1.);opt.step()
+    assert torch.isfinite(loss), ('nonfinite_loss',step)
+    opt.zero_grad();loss.backward();gn=nn.utils.clip_grad_norm_(net.parameters(),1.,error_if_nonfinite=True);opt.step()
     if step in (1,100,200,400,600,900,a.steps):
         v=assess(net,te,a.ticks)
         row=dict(step=step,loss=float(loss),remote_final=v['remote_by_tick'][-1],all_final=v['all_receivers_exact_by_tick'][-1],messages=v['mean_messages_per_region_tick'])
