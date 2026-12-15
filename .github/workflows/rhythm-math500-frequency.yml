@@ -1,0 +1,76 @@
+name: Official MATH-500 frequency-driven pilot
+on:
+  push:
+    branches: [research/qwen-math500-frequency-20261215]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        arm: [rhythmic, isolated, static]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU model and original kernel dependencies
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - name: Recover pinned official MATH-500 evaluation manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16687428335/zip" > manifest.zip
+          python -m zipfile -e manifest.zip math_manifest
+          test -f math_manifest/manifest.json
+      - name: Generate and strictly grade the predetermined problem
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile experiments/rhythm_math500_frequency.py
+          python experiments/standard_math.py --check
+          mkdir -p math500_results
+          python -u experiments/rhythm_math500_frequency.py --shard ${{ matrix.shard }} --arm ${{ matrix.arm }} --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 256 --wall-cap 900 --manifest math_manifest --output math500_results | tee math500_results/run.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: math500-frequency-${{ matrix.shard }}-${{ matrix.arm }}
+          path: |
+            math500_results/
+          if-no-files-found: warn
+          retention-days: 30
+
