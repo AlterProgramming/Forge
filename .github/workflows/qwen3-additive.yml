@@ -1,10 +1,9 @@
-name: Qwen3 0.6B additive research trained comparison
+name: Qwen3 0.6B additive research addition transfer
 on:
   push:
     branches: [research/qwen3-06b-additive-20261215]
     paths:
       - 'research/qwen3_additive/**'
-      - 'models/qwen3-0.6b-answer-lora-v1/**'
       - '.github/workflows/qwen3-additive.yml'
   workflow_dispatch:
 permissions:
@@ -16,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3]
     env:
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
@@ -37,13 +36,13 @@ jobs:
           python scripts/qwen_recovery_smoke.py --self-test
           python -m pip install -r research/qwen3_additive/requirements.txt
           python -m pip freeze > versions.txt
-      - name: Compare reloaded answer weights on identical cases
-        run: python research/qwen3_additive/evaluate.py --shard ${{ matrix.shard }}
+      - name: Compare additive answer paths on decoded and reserved operands
+        run: python research/qwen3_additive/transfer.py --shard ${{ matrix.shard }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: qwen3-additive-${{ matrix.shard }}
           path: |
-            evaluation-*.json
+            transfer-*.json
             versions.txt
           retention-days: 30

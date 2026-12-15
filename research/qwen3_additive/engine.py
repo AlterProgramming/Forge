@@ -154,11 +154,14 @@ class Qwen:
             tokenize=True, add_generation_prompt=True, enable_thinking=False, return_tensors="pt")
 
     @torch.inference_mode()
-    def generate(self, user, mode="full", limit=256, protocol=False, system=None):
+    def generate(self, user, mode="full", limit=256, protocol=False, system=None, prefix=""):
         if mode not in MODES or limit < 1:
             raise ValueError("Invalid mode or token budget")
         system = system or (recovery.SYSTEM if protocol else SYSTEM)
         ids = self.encode(system, user)
+        if prefix:
+            pending = self.tok(prefix, add_special_tokens=False, return_tensors="pt").input_ids
+            ids = torch.cat((ids, pending), dim=1)
         t0 = time.perf_counter()
         trace = []
         with (nullcontext() if protocol else self.answer_weights()):
@@ -176,7 +179,7 @@ class Qwen:
                     if token in self.ends:
                         break
                     ids = torch.cat((ids, torch.tensor([[token]])), dim=1)
-        return dict(system=system, prompt=user, mode=mode, adapter=protocol, ids=tokens,
+        return dict(system=system, prompt=user, prefix=prefix, mode=mode, adapter=protocol, ids=tokens,
                     answer_adapter=bool(self.answer_adapter and not protocol),
                     text=self.tok.decode(tokens, skip_special_tokens=True).strip(),
                     ended=tokens[-1] in self.ends, ticks=len(trace)*105, trace=trace,

@@ -1,0 +1,43 @@
+name: Qwen3 0.6B additive research trained comparison
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: research/qwen3_additive/requirements.txt
+      - name: Recover Git weights and install CPU runtime
+        run: |
+          python scripts/qwen_recovery_smoke.py --self-test
+          python -m pip install -r research/qwen3_additive/requirements.txt
+          python -m pip freeze > versions.txt
+      - name: Compare reloaded answer weights on identical cases
+        run: python research/qwen3_additive/evaluate.py --shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen3-additive-${{ matrix.shard }}
+          path: |
+            evaluation-*.json
+            versions.txt
+          retention-days: 30
