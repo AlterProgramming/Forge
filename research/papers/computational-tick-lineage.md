@@ -1,197 +1,264 @@
-# Computational Tick Lineage: A Provisional Theory of the Evolution of Differences in Persistent Neural Dynamics
+# Computational Tick Lineage
 
-**Working research paper — version 0.1, 14 December 2026**  
-**Status:** conceptual formulation with preliminary observations; not a peer-reviewed or completed empirical paper.
+*History access, routing, and prediction in a persistent neural network*
 
-## Abstract
+Working paper 0.2 · 14 December 2026
 
-A persistent computational system admits two distinct objects of study: the outputs it produces and the evolving processes from which those outputs emerge. We develop an operational framework for the latter in a bounded, tick-based neural architecture with interacting regions, periodic modulation, and access to recent regional states. The elementary object of measurement is the difference between two computational histories under controlled subsequent inputs. Such differences can attenuate, rotate, disperse, recur, or alter the selection of later transformations. We propose computational tick lineage as a family of measurements for characterizing these phenomena at native temporal resolution. The framework does not require an immediate improvement in task performance to justify observing a phenomenon; it does require reproducible evidence before attributing functional, semantic, or causal significance. Preliminary experiments on two inherited modular-arithmetic checkpoints show rapid attenuation of regional state differences and persistent nonzero residual differences under common input, without consistent accumulation of remainder-specific predictive advantage. A new instrumentation protocol extends these observations to individual ticks, route choices, delay indices, perturbation scales, and native throughput. The broader conjecture is that the evolving organization of computation may constitute a productive resource complementary to parameter capacity. This paper establishes a vocabulary and an experimental program for studying that conjecture, rather than asserting its truth.
+[PDF](computational-tick-lineage.pdf) · [Data and reproduction guide](computational-tick-lineage/README.md)
 
-## 1. Research position
+### Abstract
 
-The tick-based architecture is the experimental substrate of this research program. Its recurrence is not an intermediate implementation to be discarded when a particular output metric is disappointing. The task is to understand, characterize, and ultimately improve the processes it realizes. This is a methodological commitment, not a claim that the architecture is optimal.
+When two executions of a neural network receive identical future inputs, how does a difference in their past reach a later answer? We follow that difference through 1,680 native ticks in two frozen checkpoints of a modular-arithmetic network. Of 320 local perturbations, 108 altered both the choice of a past state and the choice of a communication route. In every one of those pairs, the history index changed first. The route changed a median of 102.5 ticks later. In 23 late events, restoring the original index in a one-tick reconstruction reduced the median distance between the two regional states from 0.01575 to $7.97\times10^{-7}$. Only 48 of the 108 pairs produced a different decoded answer. Of 70 changed answers, two became correct and four became incorrect. A further 64 paired histories show how local differences can grow during global contraction. We call the measured trajectory of a difference its **computational tick lineage**. The evidence links a history read to an immediate state change and leaves its contribution to useful computation open.
 
-We distinguish three objectives:
+## 1. A difference that took 630 ticks to reach an answer
 
-1. **Observation:** determine what transformations and interactions occur.
-2. **Characterization:** establish their temporal, geometric, statistical, and causal properties.
-3. **Exploitation:** determine how those properties can be organized to realize useful capabilities.
+We perturbed the four-coordinate state of region 6 by a distance of $9.76\times10^{-7}$. For 304 ticks, the perturbed network and its unperturbed copy chose the same communication routes and the same history indices. At tick 305, region 4 read its right neighbor at lag 24 instead of 23. The distance between the two networks rose from $7.26\times10^{-7}$ to 0.01039 in one update. Their routes still agreed.
 
-Output prediction is a legitimate observable, but it does not exhaust the first two objectives. A difference of magnitude 10^-6 is neither intrinsically important nor intrinsically negligible. Its subsequent trajectory, reproducibility, and consequences determine the warranted interpretation.
+![State distance for the highlighted pair, with its first changed read, route and answer.](computational-tick-lineage/figures/01-trajectory.png)
 
-The long-term motivation is to understand whether computational time can complement parameter capacity, particularly under fixed training-data exposure. Equal epochs, equal parameter count, and equal compute are distinct comparison regimes. The first is legitimate independently of the others. A claim of computational efficiency additionally requires resource accounting; a claim about arithmetic transfer requires verified data splits. We do not infer a thousandfold parameter substitution from the observations in this paper.
+**Figure 1.** Checkpoint B, seed 832, case 5. The vertical axis is logarithmic. This pair had the largest peak gain at the smallest perturbation scale. We selected it to illustrate the timing of events.
 
-## 2. A provisional dynamical formulation
+The first route changed at tick 376. At tick 630, the sixth answer changed from 46 to 44. The problem was $733\bmod 113$. The correct answer was 55. Accuracy alone would miss the entire sequence.
 
-Let t be an integer tick, x_t an external input, theta a parameter set, and z_t the complete computational state at the tick boundary. Define
+<!-- page -->
 
-    z_(t+1) = F_theta(z_t, x_t, phi_t, xi_t)
+## 2. What a lineage measures
 
-where phi_t is the rhythm or phase vector and xi_t contains any externally supplied randomness. In a frozen deterministic assay xi is fixed and theta is unchanged. A particular implementation uses periodic gates, local recurrence, delayed regional messages, a shared input generator, routing decisions, and dynamic delay indices. The complete state includes the buffers and controller variables required to determine the subsequent transition; the public regional vector is only a projection:
+The question is whether a difference introduced at one time can affect which computation occurs later. To answer it, we need to distinguish the state the network exposes, the decisions it makes during an update, and the answer it eventually returns.
 
-    s_t = P(z_t) = (s_t^1, ..., s_t^R).
+### A paired trajectory
 
-For the present compiled implementation R = 6 and each public regional vector has four coordinates. The 105-tick gate period and phase features with periods 3, 5, and 7 are known components; the generator also updates on an 11-tick schedule. Thus the combined temporal organization should not be reduced to the 105-tick phase alone. Input examples are processed in 105-tick blocks, but a block boundary is not synonymous with a reset.
+Let $z_t$ include the regional vectors, history buffers, delay variables, generator state and other quantities needed for the next update. The external input is $x_t$, the clock features are $\phi_t$, and $\xi_t$ denotes any supplied randomness. The parameters $\theta$ remain fixed.
 
-One schematic regional equation is
+$$
+z_{t+1}=F_\theta(z_t,x_t,\phi_t,\xi_t), \qquad s_t=P(z_t)=(s_t^1,\ldots,s_t^6).
+$$
 
-    s_(t+1)^r = alpha s_t^r + G_theta^r(s_t^r, x'_t,
-                                      m_t^r, phi_t),
+The projection $P$ exposes four coordinates per region. At the boundary $t=0$, two copies differ by a specified intervention or a preceding input. We then match their external inputs, clock schedules and random draws. The internal signals that each network derives from these inputs remain free to differ.
 
-with alpha = 0.99 in ordinary active regions, and m_t^r including delayed neighboring vectors and a selected route. The actual native kernel is the authoritative implementation. The schematic equation omits important details (including dynamic message ages and controller state) and is not an exact replacement.
+$$
+\Delta_t=P(z_t^1)-P(z_t^0), \qquad \mathcal L_{[0,T]}=(\Delta_0,\Delta_1,\ldots,\Delta_T).
+$$
 
-Bounded state magnitude and finite representational capacity are different properties. A deterministic closed finite-precision system eventually repeats if all state, phase, and input-generator conditions repeat; this does not imply short periods. A driven system can sustain changing activity under continued inputs. We do not assume unbounded independent memory in a finite implementation.
+A **computational tick lineage** is this ordered difference under a stated intervention, projection and continuation. The same earlier histories can yield different lineages under different future inputs. A lineage therefore belongs to the comparison. We make no assumption that a particular concept or algorithm persists inside either copy.
 
-## 3. Computational lineage
+### Magnitude, distribution and direction
 
-Consider two executions A and B with the same parameters. Their histories differ until a reference tick t0. Their subsequent external inputs and random draws are matched.
+Write $d_t=\lVert\Delta_t\rVert_2$ and $d_{t,r}=\lVert\Delta_t^r\rVert_2$. The ratio $d_t/d_0$ measures attenuation or growth relative to the realized initial difference. We report the absolute peak alongside the peak ratio. For $d_t>0$, define
 
-    Delta_t = P(z_t^B) - P(z_t^A)
-    d_t = ||Delta_t||_2
-    d_(t,r) = ||Delta_t^r||_2.
+$$
+p_{t,r}=\frac{d_{t,r}^2}{d_t^2}, \qquad H_t=-\frac{\sum_{r=1}^6 p_{t,r}\log p_{t,r}}{\log 6}.
+$$
 
-We call the time-indexed family of differences the *observed computational lineage*. This is an operational term for a paired trajectory, not an assertion that a uniquely identifiable semantic object exists within the state.
+Dispersion $H_t$ ranges from zero for one region to one for equal shares. We take $0\log 0=0$ and leave $H_t$ undefined when the entire difference vanishes. The cosine of consecutive nonzero differences measures directional continuity. A trajectory may spread or turn even as its magnitude falls.
 
-Two complementary interventions are used:
+### Relation to earlier work
 
-- Natural historical contrast: the two runs receive distinct preceding input histories.
-- Local perturbation: a chosen regional vector receives a controlled small displacement at a boundary. Its corresponding current public history slot is synchronized; earlier buffers and weights are unchanged.
+Transient network states can support readout of earlier inputs [1]. Echo-state analyses ask when the effects of initial conditions vanish under continued driving [2]. Here we examine a finite interval and a partial observation. We use finite perturbations at several scales [3] and record discrete choices alongside state distances. These measurements complement local linear analysis of recurrent networks [4]. They do not estimate a Lyapunov exponent or establish asymptotic convergence.
 
-All subsequent inputs are matched. Natural contrasts may differ in multiple hidden state components; local perturbations are narrower but artificial. The native implementation and a no-intervention repeatability test serve as controls.
+<!-- page -->
 
-Where the transition is differentiable and perturbations remain small,
+## 3. Experimental design
 
-    delta z_(t+k) approximately J_(t+k-1) ... J_t delta z_t,
+Each network processes a dividend and divisor for 105 ticks. At each tick, a region receives its own state, a shared input signal, two delayed neighbors and an optional message from another region. A read index specifies **when** to sample a neighbor. A route specifies **which** additional source to use, including the option of no additional message. These are separate decisions.
 
-where J_t is the local derivative of the complete transition with respect to state. Routing argmax operations, rounded delay indices and floating-point arithmetic make this approximation piecewise and sometimes invalid. A perturbation can alter the future transition sequence itself. A norm increase alone is not evidence of learning or of chaotic dynamics.
+Each neighbor has a continuous delay variable. The kernel rounds it to a lag from 0 to 32 ticks. It selects a route by the highest eligible score. A small change can therefore leave both decisions intact for many updates. Gate schedules repeat over 105 ticks, with regional periods of 3, 5 and 7. The shared generator updates every 11 ticks. Input boundaries preserve the state.
 
-## 4. Measurement vocabulary
+### Frozen checkpoints and matched continuations
 
-The following names are proposed working definitions, not claims of priority over existing concepts in dynamical systems.
+| Checkpoint | Training ticks | Seeds | Local pairs | History pairs |
+|:---|---:|---:|---:|---:|
+| A | 651,000,000 | 831–834 | 160 | 32 |
+| B | 632,730,000 | 831–834 | 160 | 32 |
 
-| Quantity | Definition or observation | Interpretation boundary |
-|---|---|---|
-| Historical divergence | d_t | Distance between matched-history trajectories; not information content |
-| Regional dispersion | H_t = -sum_r p_(t,r) log(p_(t,r)) / log(R), with p_(t,r) = d_(t,r)^2 / sum_j d_(t,j)^2 | Spatial distribution of squared differences; undefined at zero total energy (implementation reports zero convention) |
-| Directional continuity | cosine(Delta_t, Delta_(t-1)) | Orientation of paired differences, not identity of a semantic computation |
-| Regional arrival | first tick at which d_(t,r) >= threshold | Threshold-crossing event, not an isolated causal edge |
-| Attenuation | d_t/d_t0 | Relative difference magnitude, not proportion of knowledge retained |
-| Renewal | d_t / max(epsilon, min_(1<=s<=t) d_s) | Regrowth from an earlier trough; not proof of reactivation of the original structure |
-| Routing displacement | number of differing categorical route choices at tick t | Observable change in transition selection |
-| Delay displacement | number of differing rounded history-access indices | Observable change in historical access |
-| Phase-conditioned dynamics | distribution of d_t and route changes conditioned on native phase | Association; not an isolated effect of rhythm |
-| Native throughput | number of ordinary executed ticks / measured wall-clock seconds | Runtime cost of exploring the system, distinct from properties of a lineage |
+**Table 1.** Training ticks identify the inherited weights. Each case began with a fresh runtime. The four seeds index evaluation inputs and perturbations. The checkpoints share an architecture and are the only two weight sets tested.
 
-For zero differences, record exact zeros and use explicit numerical conventions for ratios and cosine. Renewal is sensitive to near-zero denominators; report absolute magnitude alongside it, and do not interpret an arbitrarily large ratio in isolation.
+For each checkpoint and seed, we sampled eight cases. Four examples with a common divisor established the initial state. In every case, a matched suffix of 16 examples with a different divisor supplied 1,680 further ticks.
 
-Additional proposed quantities for later work:
+**Local perturbation.** We added a scaled unit vector to one region and copied its new value into the current history slot. We left earlier slots intact. Five amplitudes shared the same initial state, suffix, region and direction. Cases cycled through the six regions, so regions 1 and 2 were sampled twice per seed. The 320 local pairs represent 64 starting conditions.
 
-- **Local transition yield:** the distribution of first crossings and route changes per native tick and per injected perturbation scale.
-- **Cross-lineage interaction:** given four otherwise matched runs (baseline, perturbation A, perturbation B, both), I_t = P(z_t^AB) - P(z_t^A) - P(z_t^B) + P(z_t^0). Nonzero interaction measures nonadditivity, not necessarily compositional learning.
-- **Lineage recurrence:** similarity to an earlier direction or subspace after a separation in time, conditional on magnitude and matched null trajectories.
-- **Counterfactual dependence graph:** test specific candidate regional edges by clamping an incoming message to the baseline value, while preserving remaining native transitions. A directed dependency requires such an intervention, not just correlated arrival.
+**History contrast.** From the common initial state, each copy received one more example. The divisor and quotient matched, while the remainder differed. The two copies then received the same suffix. Their history buffers and delay variables could already differ at its start. We analyze these 64 pairs separately.
 
-These quantities can be studied whether or not the prediction changes.
+### What the experiment recorded
 
-## 5. Preliminary empirical basis
+Let $\tau_D$ denote the first suffix tick with any unequal history index and $\tau_R$ the first tick with any unequal route. We index ticks from 1. Each pair provides 20,160 index comparisons and 10,080 route comparisons. If no mismatch occurs by tick 1,680, we treat the observation as right-censored. These event times concern decisions. A continuous variable may have begun to drift much earlier.
 
-The following numbers are aggregate observations from completed Forge runner logs. The two inherited checkpoints are at 651,000,000 and 632,730,000 training ticks, respectively. These are two model histories, not independent architecture replications. Evaluation runs use frozen weights and disable oracle and special-memory access; the reported checkpoint training ages do not imply uninterrupted frozen-state activity for that many ticks.
+The original jobs [E1] used the native float32 recurrence, with oracle and special-memory access disabled. Repeated baseline traces were bitwise identical. We recomputed state differences in float64 from both archived trajectories. The following event-order, replay and answer analyses are retrospective.
 
-### 5.1 Temporal yield
+<!-- page -->
 
-Eight successful jobs generated 3,072 repeated-condition evaluation rows. Histories containing recent same-divisor exposures were contrasted with reset, unrelated and remote-history states. Positive loss gain denotes reduced binary cross-entropy.
+## 4. History access changed before routing
 
-| Mean contrast | 651M | 632.73M |
-|---|---:|---:|
-| Recent vs reset | -0.022355 | +0.042456 |
-| Recent vs unrelated | +0.000741 | +0.003784 |
-| Recent vs remote | +0.005503 | -0.000203 |
+Of the 320 local pairs, 108 differed in both decisions and 212 differed in neither during the observation window. We checked membership and first-event times in each trace. **In all 108 pairs, the first history-index mismatch preceded the first route mismatch.** The median interval was 102.5 ticks, with a range of 11 to 294. These 108 pairs came from 61 starting conditions.
 
-The central observation is variation across histories and exposure durations, not consistent monotonic growth of predictive advantage. Ordering controls share the input multiset and tick count. A reset comparison does not match the computational work expended on the history. The results do not isolate phase causality.
+| Nominal norm | A / 32 | B / 32 | Both / 64 | First read | Route lag | Answer changed |
+|:---|---:|---:|---:|---:|---:|---:|
+| $10^{-6}$ | 5 | 3 | 8 | 1,103 | 132 | 1 |
+| $10^{-5}$ | 2 | 4 | 6 | 481 | 104.5 | 3 |
+| $10^{-4}$ | 3 | 6 | 9 | 657 | 99 | 3 |
+| $10^{-3}$ | 13 | 12 | 25 | 202 | 104 | 8 |
+| $10^{-2}$ | 28 | 32 | 60 | 47.5 | 96.5 | 33 |
 
-Source: [completed temporal-yield run 49420848656](https://github.com/AlterProgramming/Forge/actions/runs/49420848656).
+**Table 2.** A and B count pairs with both mismatches. Each checkpoint contributes 32 pairs per amplitude. First read gives the median $\tau_D$ and route lag gives median $\tau_R-\tau_D$, in ticks among affected pairs. The last column counts pairs with at least one changed answer in 16 comparisons.
 
-### 5.2 Temporal specificity
+All 108 distances fell below their own starting value at least once before the first index mismatch. One tick before the mismatch, 104 were below it. In 105 pairs, distance reached 0.1 before the first route mismatch. The other three reached it on that tick. The threshold is descriptive. At thresholds of 0.01 and 0.2, the corresponding counts strictly before the route change were 108 and 84.
 
-Eight successful jobs generated 2,688 crossed-history rows. Two histories shared a divisor and quotient sequence but differed in residue. Each was evaluated independently on both residue classes at a held-out exposure quotient. This construction tests whether a history preferentially changes predictions related to its own residue, controlling some generic history and query effects.
+![First history and route differences in all eight affected pairs at the smallest scale.](computational-tick-lineage/figures/02-first-events.png)
 
-| Mean measurement | 651M | 632.73M |
-|---|---:|---:|
-| Crossed binary-loss specificity | +0.003460 | -0.012249 |
-| Fraction with positive specificity | 0.497024 | 0.467262 |
-| Matched history vs reset loss gain | +0.078250 | -0.003049 |
+**Figure 2.** At $10^{-6}$, the earliest index mismatch occurred at tick 305. Stopping after the first 105-tick example would have missed all eight. Across all amplitudes, 45 of 108 first index mismatches fell beyond that first example.
 
-State distance averaged over exposure durations decreases from approximately 9–10 at the reference boundary to below 1 after 105 common-input ticks, and to approximately 0.3 after 1,680 ticks. This is attenuation of the measured regional projection, not disappearance of a corresponding fraction of knowledge. It motivates inspecting intermediate geometry, route decisions, and delay choices. Crossed predictive specificity is variable and not consistently positive.
+### Two very different outcomes at the smallest scale
 
-Source: [completed temporal-specificity run 49422163998](https://github.com/AlterProgramming/Forge/actions/runs/49422163998).
+In the 56 pairs with unchanged decisions, the largest peak distance was $5.29\times10^{-6}$. In the other eight, peaks ranged from 0.881 to 2.628. Across all 64 pairs the median peak gain was 2.36, while the maximum was about 2.69 million. Eight of the 64 starting conditions lost a mismatch at a larger amplitude after showing one at a smaller amplitude. A single threshold in perturbation size would miss this behavior.
 
-The rows reuse seeds, divisors, histories, and evaluation conditions; they are not thousands of independent samples. Neither operand construction certifies disjointness from the original training corpus. Aggregate values are descriptive, not inferential significance tests.
+<!-- page -->
 
-## 6. Native tick-lineage experimental protocol
+## 5. What changed in the first divergent update?
 
-Use the existing compiled oracle_kernel.forward implementation, without altering its recurrence. Its trace returns regional states, route choices, history indices and route probabilities. Before collecting data, verify direct instrumentation against ordinary inference for multiple successive blocks and require exact repeated baseline trajectories.
+The event ordering leaves a question about mechanism. A change in the read index could accompany a jump caused elsewhere in the state. To isolate the immediate contribution of the read, we reconstructed that update and changed only the selected index.
 
-Frozen checkpoints: the same two verified sources from Section 5. For each checkpoint use seeds 831–834 and eight cases per seed. Construct four-example initial histories. For the local perturbation, vary nominal magnitude over 10^-6, 10^-5, 10^-4, 10^-3 and 10^-2; record the actual representable injected norm. For the natural contrast use distinct preceding remainders. Follow both executions through identical 16-example suffixes (1,680 ticks). Archive raw paired trajectories and route and delay-index arrays, together with regional threshold crossings, checkpoints, phase summaries and native throughput. The planned total is 384 paired trajectories before any exclusions.
+### Localizing the difference
 
-Native inference remains float32; calculate differences in float64. This does not undo float32 rounding. Repeatability is a necessary control but does not establish precision robustness. A future precision audit should independently implement equivalent higher-precision dynamics, measure the smallest realizable perturbations, and compare trajectories with norm- and direction-matched perturbations. The present study should report the actual executed cases, not just the matrix size.
+At the first mismatch, 107 of the 108 pairs differed at one neighbor read. One pair differed at two. In 107 pairs, a region with a changed read also had the largest regional distance after the update. The exception is informative. At checkpoint A, seed 831, case 7, the receiver accounted for only 8.2% of the squared distance at tick 17. Reading a different slot need not make a region the largest contributor.
 
-Native throughput measures ordinary compiled inference including encoding and wrapper overhead, excluding diagnostic analysis and setup. Report CPU, thread count, version, measured ticks, elapsed wall time, and diagnostic overhead separately where available. Throughput is a standing metric rather than a replacement for the study of dynamics.
+### A one-tick exchange
 
-Implementation: [tick_lineage.py](https://github.com/AlterProgramming/Forge/blob/research/modulo-temporal-yield-20261214/tick_lineage.py).
+We used every first mismatch after tick 420. These 23 pairs span 13 starting conditions. The archive omits the initial hidden state of the shared generator. Reconstructing it from recorded regional states for four blocks gives at least 38 refreshes. Each halves the contribution of the unknown starting value. We held the recorded routes fixed and evaluated the regional update in float64, first with the original indices and then with the baseline indices in the perturbed copy. The copied indices addressed that copy's own buffer.
 
-Execution status at drafting: the initial eight jobs [49427979525](https://github.com/AlterProgramming/Forge/actions/runs/49427979525) failed before producing usable lineage artifacts. The diagnostic script reused the global variable b (the frozen bias tensor) for a residue integer. This shadowed the tensor and produced a Numba typing error. The correction changes diagnostic variable names only, preserving the kernel. Fix commit: [253f540](https://github.com/AlterProgramming/Forge/commit/253f540f6a8b361f709d45bc459b0bf138b56511). New results are not claimed here.
+![Distance before and after restoring the baseline history index for 23 one-tick replays.](computational-tick-lineage/figures/03-replay.png)
 
-## 7. Conjectures and prospective tests
+**Figure 3.** Each line joins two evaluations of the same update. Crosses show the larger of the two distances between reconstructed and recorded states under the original indices. Several restored distances are as small as the reconstruction error.
 
-**C1: Temporal heterogeneity.** The evolution of a computational difference depends on the phase and regional context of its formation. Test via phase-stratified observations followed by controlled phase interventions at matched input and tick counts. Association alone is insufficient.
+The median distance fell from 0.01575 to $7.97\times10^{-7}$. Every restored distance was below 0.026% of its paired original distance. Conversely, giving the baseline copy the perturbed index brought it within a median of $7.99\times10^{-7}$ of the reconstructed perturbed state. The largest unmodified one-step reconstruction error was $1.03\times10^{-6}$.
 
-**C2: Redistribution.** A declining total difference may coexist with increases in selected components or increased spatial dispersion. Test with regional norm trajectories and matched controls; then intervene on candidate pathways to distinguish propagation from common generator effects.
+The exchange follows the logic of interchange interventions [5]. It isolates the read's immediate contribution in the reconstructed updates. It leaves two questions open. What drove the delay across its rounding boundary? Would correcting that one read also prevent the later route or answer change? The replay ends after one tick.
 
-**C3: Delayed transition displacement.** A small local perturbation can alter a subsequent routing or delay decision, even if its initial state norm diminishes. Test across perturbation magnitudes and directions, record the first changed choice and its margin, and repeat at higher numerical precision.
+<!-- page -->
 
-**C4: Interaction.** Two individually characterized lineages may interact nonadditively. Test with the four-run factorial contrast defined in Section 4; use matched controls for ordinary nonlinear response. Nonadditivity is not by itself evidence of a learned computation.
+## 6. What remains as histories converge?
 
-**C5: Temporal capability.** Some acquired computational organization may make new tasks easier at frozen parameters, beyond recency or generic state readiness. Test using held-out compositional tasks, history exchange, causal clamping, restoration, and matched non-temporal controls. This is a broader research ambition; Sections 5–6 do not establish it.
+The 64 history contrasts began with different experiences. All differed in a read index at the first common tick. In 29, a route differed on that same tick. The strict ordering in Section 4 therefore depends on how the difference was introduced.
 
-The conjectures are separable. An experiment that does not support C5 may still characterize C1–C4. Conversely, an apparent improvement in prediction does not establish a lineage mechanism.
+| Checkpoint | Boundary | Tick 21 | Tick 105 | Tick 420 | Tick 1,680 |
+|:---|---:|---:|---:|---:|---:|
+| A | 8.751 | 3.306 | 0.831 | 0.360 | 0.268 |
+| B | 8.551 | 3.540 | 0.611 | 0.364 | 0.276 |
 
-## 8. Research record and cumulative development
+**Table 3.** Mean distance across 32 paired histories per checkpoint. The final distance was smaller than the boundary distance in all 64 pairs. Intermediate distances could rise.
 
-Every subsequently characterized phenomenon should be entered into a durable registry with a descriptive name, operational definition, units, observed conditions, trace identifiers, counterexamples, precision limits, and links to the code and raw evidence. Distinguish observed, conjectured, and experimentally isolated mechanisms. When an observation recurs, extend its existing record rather than treating it as a new discovery. Retain negative and positive contrasts without allowing either to erase the phenomenon being measured.
+### Local growth during global contraction
 
-The current paper is a living formulation. It is intentionally open to revision. The purpose of mathematics here is to make an intuition inspectable, comparable and correctable—not to demand a finished theory before observing a system.
+Across 107,456 adjacent-tick comparisons, the total distance fell 63,696 times. At least one regional distance grew on 58,025 of those steps (91.1%). Requiring both changes to exceed 0.001 in absolute magnitude left 55,579 such steps. This establishes coexistence of local growth and global contraction. It does not identify a transfer between two regions.
+
+The local probes show a related distinction. At $10^{-6}$ the mean dispersion rose from 0.011 to 0.820 in A and from 0.031 to 0.819 in B between ticks 1 and 105. No pair at that scale changed an index during those ticks. A small difference can spread well before the network changes which history it reads.
+
+![The public state vectors agree bit for bit on ticks 18 through 26 and separate on tick 27.](computational-tick-lineage/figures/04-equal-states.png)
+
+**Figure 4.** Checkpoint B, seed 833, case 3, region 4 perturbed at $10^{-6}$. The public vectors agree bit for bit on ticks 18 through 26. At tick 27, region 5 reads region 4 at lag 26, the perturbed boundary slot. Only region 5 differs after this update. Neither copy changes its choices relative to the other during the full suffix.
+
+### A limit on what the visible state can tell us
+
+If the next visible state were a deterministic function of the current visible state, input and clock alone, equality at tick 26 would force equality at tick 27. The observed distance of $1.33\times10^{-7}$ rules out that description for this pair. At tick 27, both copies read the same address, which held different values. This observation also corrects the earlier renewal measure. Dividing by a zero trough with an artificial floor produced a ratio near $10^{294}$. We instead report a zero interval and the subsequent absolute peak of $2.54\times10^{-6}$.
+
+<!-- page -->
+
+## 7. When does an internal difference matter for prediction?
+
+We applied each checkpoint's frozen ten-bit readout to the archived states at the end of every 105-tick block. We reconstructed the operands from the sampling code and the original seeds. This gives 16 paired answers per suffix. The original traces record states and choices. The answer comparisons below come from this separate decoding step.
+
+| Local pairs | Pairs | Pairs changing an answer | Changed answers | Corrected | Lost |
+|:---|---:|---:|---:|---:|---:|
+| Both choices changed | 108 | 48 | 70 / 1,728 | 2 | 4 |
+| Neither changed | 212 | 0 | 0 / 3,392 | 0 | 0 |
+
+**Table 4.** Each comparison uses the same problem in both executions. Corrected counts wrong-to-right changes. Lost counts right-to-wrong changes. Amplitude repeats share a baseline.
+
+Of the 70 changes, 64 replaced one wrong answer with another. Three answers differed before any route mismatch. Both corrections arose on $37\bmod 9$ at the same checkpoint, seed, case and tick. Two perturbation scales changed the answer from 5 to 1. Across 5,120 comparisons, exact matches numbered 555 at baseline and 553 after perturbation. The 64 history contrasts yielded 73 changed answers in 1,024 comparisons.
+
+### The comparison set matters
+
+The 512 suffix positions per checkpoint include 25 exact operand pairs from the supplied training split. Both baselines solved all 25. Among the remaining 487, A solved 28 and B solved 33. Restricting those remaining positions to dividends below 512 and divisors represented among the 25 overlaps left 167 positions, with 13 and 19 correct respectively. This descriptive gap warrants a controlled test of memorization. Overlap, difficulty and operand coverage vary together.
+
+### Did a related history confer a specific advantage?
+
+Two further protocols examined this question [E2, E3]. In the first, histories had the same divisor and quotients but different remainders. We scored each on both remainders at a quotient excluded from exposure. If $L_{ij}$ is mean binary cross-entropy for history $i$ and query $j$, specificity is $S=(L_{12}+L_{21}-L_{11}-L_{22})/2$. Positive values favor matched histories. The second protocol reordered the same inputs to move relevant examples closer to the query.
+
+| Mean binary loss contrast | A | B |
+|:---|---:|---:|
+| Matched history gain over reset | +0.078250 | −0.003049 |
+| Crossed remainder specificity $S$ | +0.003460 | −0.012249 |
+| Recent gain over remote, same examples | +0.005503 | −0.000203 |
+| Recent gain over unrelated, same duration | +0.000741 | +0.003784 |
+| Recent gain over reset | −0.022355 | +0.042456 |
+
+**Table 5.** The first two rows summarize 2,688 repeated conditions. The last three summarize 3,072. Gains equal comparator loss minus focal loss. The sign of remainder specificity differed across checkpoints. A reset alone cannot distinguish a specific benefit from a generic effect of having a history.
+
+<!-- page -->
+
+## 8. Five conjectures and their tests
+
+### C1. Temporal heterogeneity
+
+All local probes began after 420 ticks. Their shared phase leaves the effect of starting time unresolved. Shift the 3-, 5-, 7- and 11-tick schedules separately while preserving the starting buffers, inputs and update budget. Compare first-event distributions, including censored pairs. Stable distributions would weigh against phase sensitivity.
+
+### C2. Redistribution
+
+Section 6 shows that a regional difference can grow as the global difference shrinks. To identify a pathway, repeat a candidate transition with one neighbor message fixed to its baseline value, then restore the perturbed value. Compare with a change of equal magnitude on another edge. The shared generator is a competing explanation.
+
+### C3. Delayed transition displacement
+
+Restoring a read index largely removed the immediate gap in the 23 reconstructed updates. The next test should record the continuous distance to the rounding boundary, force the baseline index for one tick in the native kernel, then release it. Compare later choices and answers with an untouched run and a sham intervention. Repeat at higher precision to assess sensitivity to rounding.
+
+### C4. Interaction between lineages
+
+For two interventions $U$ and $V$, hold the initial state and continuation fixed and evaluate four trajectories. Define the interaction by
+
+$$
+I_t=P(z_t^{UV})-P(z_t^U)-P(z_t^V)+P(z_t^0).
+$$
+
+An additive response gives $I_t=0$. A reproducible departure above numerical error would establish nonadditivity in the observed coordinates. Test whether it exceeds responses to matched random directions and whether it predicts a specific later choice. The joint intervention remains untested.
+
+### C5. Temporal capability
+
+An earlier computation may help the frozen network perform a different, related computation. A decisive test needs held-out task families, matched exposure and compute, and a candidate state whose removal abolishes the advantage and whose restoration recovers it. Neither the observed timing nor the mixed specificity results establish that capability.
 
 ## 9. Conclusion
 
-The fundamental experimental unit is the native tick. The object of study is the evolving organization of computation, not merely its output. Computational tick lineage provides an initial language for following the evolution of differences across time, regions and transitions. Its immediate objective is to develop a reproducible account of these dynamics. Its eventual objective is to establish whether their organization can be engineered into capabilities that complement parameter-based learning.
+A network can change which past state it reads, diverge substantially, and still return the same answer. It can also expose identical vectors for nine ticks while retaining different histories. Measuring these paths tells us where to intervene next.
 
-No claim of scientific priority, competitive superiority, or autonomous accumulation of new algorithms is made at this stage. A literature positioning section connecting these measures to perturbation dynamics, finite-time stability, recurrent computation, and causal interventions remains to be developed with verified primary sources.
+**The fundamental experimental unit is the native tick. The object of study is the evolving organization of computation, not merely its output.**
 
+<!-- page -->
 
-## 10. Empirical addendum: completed native tick-lineage wave
+## Evidence and reproducibility
 
-The corrected [run 49428323270](https://github.com/AlterProgramming/Forge/actions/runs/49428323270) completed all eight jobs successfully. Runner RESULT summaries were retrieved and aggregated across four seeds per checkpoint. Each job completed 48 paired trajectories, for 384 total (64 natural history contrasts, 320 local interventions), each observed for 1,680 ticks. All reported frozen weights and bitwise identical unperturbed repetitions. The native throughput ranged from 13,120 to 18,575 ticks/s per runner; this is ordinary inference throughput and not diagnostic trace throughput.
+### Experimental record
 
-### 10.1 Transition displacement incidence
+**[E1]** [Native tick lineage, run 49428323270](https://github.com/AlterProgramming/Forge/actions/runs/49428323270). [Trace code](https://github.com/AlterProgramming/Forge/blob/253f540f6a8b361f709d45bc459b0bf138b56511/tick_lineage.py) and [kernel](https://github.com/AlterProgramming/Forge/blob/253f540f6a8b361f709d45bc459b0bf138b56511/oracle_kernel.py). Eight jobs, 384 paired trajectories and 645,120 paired ticks. The original failed run contributed no observations. The corrected script removed a bias-variable naming collision. It preserved the native recurrence.
 
-| Nominal local perturbation norm | Cases with route displacement | Cases with delay-index displacement | Maximum peak gain across checkpoints |
-|---:|---:|---:|---:|
-| 1e-6 | 8/64 | 8/64 | 2,693,408 |
-| 1e-5 | 6/64 | 6/64 | 263,070 |
-| 1e-4 | 9/64 | 9/64 | 26,279 |
-| 1e-3 | 25/64 | 25/64 | 3,420 |
-| 1e-2 | 60/64 | 60/64 | 404 |
+**[E2]** [Crossed histories, run 49422163998](https://github.com/AlterProgramming/Forge/actions/runs/49422163998). [Protocol](https://github.com/AlterProgramming/Forge/blob/9bcea623e1c5cb7d703efdb4c01d6373985c72a0/temporal_specificity.py). Seeds 721–724, 12 cases per job, exposure counts 1, 2, 4, 8, 16, 32 and 64, followed by 0, 1, 4 or 16 unrelated examples. Quotient exclusion applies to the exposure history only.
 
-The two incidence counts are separately aggregated and do not themselves establish identical case membership or event ordering. Peak gain uses the actual representable initial displacement, not a potentially tiny later trough. At 1e-6 the median peak gain was 2.417 (651M) and 2.323 (632.73M), while the maximum peak state norm reached 2.488 and 2.628 respectively. Means are heavily influenced by exceptional trajectories. The sample reuses initial states and directions across amplitudes; counts are descriptive, not independent estimates of population probabilities.
+**[E3]** [History ordering, run 49420848656](https://github.com/AlterProgramming/Forge/actions/runs/49420848656). [Protocol](https://github.com/AlterProgramming/Forge/blob/c9800516f230c2e8f1ec060d107a6d3c83bf272f/temporal_yield.py). Seeds 611–614, eight cases and four queries per job. Related and distractor blocks had equal length, drawn from 1, 4, 16 or 64 examples. Suffix lengths were 0, 4 or 16. The clock-aligned reset received no history computation.
 
-### 10.2 Natural-history lineages
+### Verification and limits
 
-All 64 natural contrasts exhibited changed route choices and history indices. Mean categorical route differences over 1,680 ticks were 109.59 and 104.31 (out of 10,080 region-tick choices); mean changed delay indices were 10,303.38 and 10,797.53 (out of 20,160 comparisons). Mean final regional distance was 0.2675 and 0.2757. Median maximum renewal ratios were 26.10 and 25.84. These results characterize continued divergence after attenuation, without asserting semantic retention.
+The [companion record](https://github.com/AlterProgramming/Forge/tree/research/modulo-temporal-yield-20261214/research/papers/computational-tick-lineage) includes the analysis code, per-pair results, compact tick series and archive checksums. All 24 original result archives passed SHA-256 checks. Recomputed distances and event totals agreed with the saved summaries. Parameters stayed fixed in each job. Shared cases, repeated inputs and correlated ticks limit inference. All reported counts and medians describe these runs.
 
-### 10.3 Dispersion and a measurement correction
+**Readout checks.** Matrix and sequential float32 decoding agreed with float64 signs. Across 1,024 baseline block-end checks, one-step reconstruction errors were below 0.001. Changing one encoded dividend digit while holding the generator signal fixed produced errors above 0.80. The encoder retains ten bits per operand. Three of 512 suffix positions exceeded its dividend range. Removing them leaves all 70 local answer changes intact. The test of training overlap uses the supplied 4,096-pair split.
 
-For 1e-6 interventions, mean normalized dispersion rose from 0.0112/0.0315 at tick 1 to 0.7546/0.7872 at tick 21, and 0.8198/0.8191 at tick 105 (651M/632.73M). This describes distribution of squared regional differences, including differences near numerical precision.
+**Case registry.** The companion record identifies each observation by checkpoint, seed, zero-based case and amplitude. Its measurement guide records units, numerical conventions and counterexamples so later experiments can revise a claim without discarding the evidence behind it.
 
-The renewal statistic exposed a numerical flaw: one group's reported maximum was approximately 2.54e294, driven by the artificial denominator floor 1e-300 after a zero observed regional norm. This ratio is not a physically interpretable amplification factor. Future reports must distinguish observed zero from nonzero troughs, report absolute regrowth, and use a declared resolution floor calibrated to numerical precision. Peak gain relative to actual initial perturbation does not use this trough denominator.
+**Throughput.** Each job timed 13,440 ordinary ticks using one thread on Ubuntu 24.04. Observed speed was 13,120 to 18,575 ticks/s, including encoding and wrapper work. Initialization and trace analysis were excluded. The timed portion of the full assay, including diagnostics, lasted 9.28 to 13.06 seconds per job. The summaries do not identify CPU models.
 
-The principal observation is rare but large delayed divergence in the native float32 dynamics, accompanied in some runs by changes in discrete transitions. A precision audit and first-divergence intervention are needed to establish whether rounded delay choices, router decisions, or other state components initiate these events. The result does not establish learned semantic structures or a rhythm-specific causal effect. Raw paired trajectory artifacts were produced by the runner; this addendum summarizes runner logs and does not independently inspect every archived trajectory.
+### References
+
+[1] W. Maass, T. Natschläger and H. Markram (2002). [Real-time computing without stable states](https://doi.org/10.1162/089976602760407955). *Neural Computation* 14, 2531–2560.
+
+[2] I. B. Yildiz, H. Jaeger and S. J. Kiebel (2012). [Re-visiting the echo state property](https://doi.org/10.1016/j.neunet.2012.07.005). *Neural Networks* 35, 1–9.
+
+[3] E. Aurell, G. Boffetta, A. Crisanti, G. Paladin and A. Vulpiani (1997). [Predictability in the large](https://doi.org/10.1088/0305-4470/30/1/003). *Journal of Physics A* 30, 1–26.
+
+[4] D. Sussillo and O. Barak (2013). [Opening the black box](https://doi.org/10.1162/NECO_a_00409). *Neural Computation* 25, 626–649.
+
+[5] A. Geiger, H. Lu, T. Icard and C. Potts (2021). [Causal abstractions of neural networks](https://proceedings.neurips.cc/paper/2021/hash/4f5c422f4d49a5a807eda27434231040-Abstract.html). *Advances in Neural Information Processing Systems* 34.
