@@ -131,7 +131,7 @@ def run(args):
     result=dict(meta=meta,blocks=len(tokens),native_ticks=len(tokens)*105,
                 new_ticks=int(session.state["clock"])-initial_clock,
                 controller_clock=int(session.state["clock"]),ended=ended,
-                regional_updates_observed=sum(len(r["row"]["events"]) for r in trace),
+                regional_update_windows_observed=sum(len(r["row"]["events"]) for r in trace),
                 text=net.tok.decode(tokens,skip_special_tokens=True),
                 state_digest=digest(checkpoint),trace=trace)
     (out/"report.json").write_text(json.dumps(result,allow_nan=False))
