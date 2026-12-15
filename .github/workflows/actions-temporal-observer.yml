@@ -1,0 +1,121 @@
+name: Temporal observer batching on immutable native snapshots
+on:
+  push:
+    branches: [research/actions-probe-batching-20261215]
+    paths: ['.github/workflows/actions-temporal-observer.yml', 'experiments/actions_temporal_observer.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  region:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        region: [0, 1, 2, 3, 4, 5]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        id: python
+        with:
+          python-version: '3.11'
+      - uses: actions/cache/restore@v4
+        id: runtime
+        with:
+          path: .ci-venv
+          key: forge-six-region-ubuntu2404-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-torch280-tf4573-peft0180-np226-nb0612-mv090-v1
+      - name: Install CPU model dependencies only on cache miss
+        if: steps.runtime.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .ci-venv
+          .ci-venv/bin/python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          .ci-venv/bin/python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Verify runtime
+        run: |
+          .ci-venv/bin/python -m pip check
+          .ci-venv/bin/python -m pip freeze | LC_ALL=C sort > runtime-lock.txt
+          echo "$PWD/.ci-venv/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.runtime.outputs.cache-hit != 'true'
+        with:
+          path: .ci-venv
+          key: forge-six-region-ubuntu2404-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-torch280-tf4573-peft0180-np226-nb0612-mv090-v1
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - name: Recover immutable native observations
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16916660132/zip" > observation.zip
+          echo '8743b9ea65c37050ad6159f411799d7c2b973e88e45bd54c8827c3e14703b0f8  observation.zip' | sha256sum -c -
+          python -m zipfile -e observation.zip captured
+          cp -r captured/observation_capture .
+      - name: Qualify temporal observer on assigned model
+        run: |
+          set -o pipefail
+          python -u experiments/actions_temporal_observer.py --region "${{ matrix.region }}" | tee temporal.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: temporal-region-${{ matrix.region }}
+          path: |
+            temporal_evidence/
+            temporal.log
+          if-no-files-found: warn
+  summarize:
+    needs: region
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: temporal-region-*
+          path: evidence
+      - name: Aggregate same-host paired timings and exactness
+        run: |
+          python - <<'PY'
+          import pathlib,json
+          rows=[json.loads(p.read_text()) for p in pathlib.Path("evidence").rglob("summary.json")]
+          rows.sort(key=lambda x:x["region"])
+          assert [r["region"] for r in rows]==list(range(6))
+          ref=sum(r["reference_seconds"] for r in rows)
+          batch=sum(r["batch4_seconds"] if r["full_batch4_exact"] else r["reference_seconds"] for r in rows)
+          best=sum(min([r["reference_seconds"]]+([r["batch4_seconds"]] if r["full_batch4_exact"] else [])+([r["temporal_seconds"]] if r["full_temporal_exact"] else [])) for r in rows)
+          result=dict(regions=rows,reference_seconds=ref,qualified_batch4_seconds=batch,qualified_adaptive_seconds=best,
+              exact_only_adaptive_speedup=ref/best,exact_temporal_regions=sum(r["full_temporal_exact"] for r in rows),
+              scope="Sum of paired per-model timings on different runners, not end-to-end job speedup")
+          pathlib.Path("temporal-summary.json").write_text(json.dumps(result,indent=2))
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: temporal-summary
+          path: temporal-summary.json
