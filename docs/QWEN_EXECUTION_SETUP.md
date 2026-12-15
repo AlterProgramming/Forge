@@ -80,3 +80,9 @@ The `continue_protocol_lora.py` expects *the first* adapter to resume as done in
 6. Keep a clear record of **executed** vs **proposed** vs **unverified**, and commit the update to this runbook after proof.
 
 This markdown file is a persistent **GitHub project continuity record**. It does not imply that ChatGPT account-level Memory has been directly updated.
+
+## Additive integration branch, 2026-12-15
+
+On `research/qwen3-06b-additive-20261215`, see the [reproduction guide and verified results](qwen3-additive/README.md) and [bootstrap receipt](qwen3-additive/provenance.json). The durable communication v2 checkpoint remains the primary sender and receiver. The separate rank-16 short-answer adapter at `models/qwen3-0.6b-answer-lora-v1/` was trained in [49634762723](https://github.com/AlterProgramming/Forge/actions/runs/49634762723). SHA256 is `4b4718dc4ec4eb1c852353d1c4c76136c37cc153783166585581ce843f710daa`. The [reloaded answer comparison](https://github.com/AlterProgramming/Forge/actions/runs/49635268733) yielded 11/40 strict short answers with ticks versus 1/40 before fitting and 12/40 trained without ticks. Remainder tasks remained 0/12. The adapter is opt-in and does not supersede general Qwen.
+
+For the learned handoff followed by addition, use `python research/qwen3_additive/addition.py 2 6 --handoff`. In [49636272737](https://github.com/AlterProgramming/Forge/actions/runs/49636272737), the default continuation method produced 16/16 exact sums after actual handoffs and 32/32 on new direct pairs. The new answer adapter is off for this method. Verbal generation also recovered 32/32 new sums when full matching equations were accepted. This is evidence for an addition-specific response format.

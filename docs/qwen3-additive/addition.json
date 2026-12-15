@@ -1,0 +1,185 @@
+{
+  "commit": "a95c00558fbd7bffbfe466ebb9cf3a456d6d5b87",
+  "valid_handoffs": 16,
+  "protocol": {
+    "continue": {
+      "n": 16,
+      "complete": 16,
+      "exact": 16,
+      "parsed_correct": 16,
+      "failed": [],
+      "seconds": 93.044
+    },
+    "trained": {
+      "n": 16,
+      "complete": 16,
+      "exact": 3,
+      "parsed_correct": 3,
+      "failed": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        12,
+        14
+      ],
+      "seconds": 33.835
+    },
+    "verbal": {
+      "n": 16,
+      "complete": 16,
+      "exact": 1,
+      "parsed_correct": 15,
+      "failed": [
+        4
+      ],
+      "seconds": 81.696
+    }
+  },
+  "medium": {
+    "continue": {
+      "n": 16,
+      "complete": 16,
+      "exact": 16,
+      "parsed_correct": 16,
+      "failed": [],
+      "seconds": 42.431
+    },
+    "trained": {
+      "n": 16,
+      "complete": 16,
+      "exact": 0,
+      "parsed_correct": 0,
+      "failed": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31
+      ],
+      "seconds": 42.055
+    },
+    "verbal": {
+      "n": 16,
+      "complete": 16,
+      "exact": 0,
+      "parsed_correct": 16,
+      "failed": [],
+      "seconds": 117.163
+    }
+  },
+  "larger": {
+    "continue": {
+      "n": 16,
+      "complete": 16,
+      "exact": 16,
+      "parsed_correct": 16,
+      "failed": [],
+      "seconds": 50.881
+    },
+    "trained": {
+      "n": 16,
+      "complete": 16,
+      "exact": 3,
+      "parsed_correct": 3,
+      "failed": [
+        32,
+        33,
+        34,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "seconds": 48.421
+    },
+    "verbal": {
+      "n": 16,
+      "complete": 16,
+      "exact": 0,
+      "parsed_correct": 16,
+      "failed": [],
+      "seconds": 125.851
+    }
+  },
+  "new": {
+    "continue": {
+      "n": 32,
+      "complete": 32,
+      "exact": 32,
+      "parsed_correct": 32,
+      "failed": [],
+      "seconds": 93.312
+    },
+    "trained": {
+      "n": 32,
+      "complete": 32,
+      "exact": 3,
+      "parsed_correct": 3,
+      "failed": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46
+      ],
+      "seconds": 90.476
+    },
+    "verbal": {
+      "n": 32,
+      "complete": 32,
+      "exact": 0,
+      "parsed_correct": 32,
+      "failed": [],
+      "seconds": 243.014
+    }
+  }
+}

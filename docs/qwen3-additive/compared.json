@@ -1,0 +1,425 @@
+{
+  "commit": "984518d1fb33ae53ad20aa101fcb32a8b7ac8c31",
+  "weights": "4b4718dc4ec4eb1c852353d1c4c76136c37cc153783166585581ce843f710daa",
+  "max_rss_kib": 5227812,
+  "worker_seconds": 622.5826400850001,
+  "valid_handoffs": 16,
+  "protocol": {
+    "all": {
+      "n": 16,
+      "original_base": {
+        "exact": 1,
+        "relaxed": 5,
+        "ended": 16,
+        "seconds": 10.71,
+        "full_wins": 3,
+        "full_losses": 1
+      },
+      "original_full": {
+        "exact": 1,
+        "relaxed": 1,
+        "ended": 16,
+        "seconds": 114.41,
+        "full_wins": 3,
+        "full_losses": 1
+      },
+      "original_verbal": {
+        "exact": 1,
+        "relaxed": 15,
+        "ended": 16,
+        "seconds": 17.42,
+        "full_wins": 3,
+        "full_losses": 1
+      },
+      "trained_base": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 16,
+        "seconds": 9.06,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 16,
+        "seconds": 24.68,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_verbal": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 16,
+        "seconds": 8.43,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "sum": {
+      "n": 16,
+      "original_base": {
+        "exact": 1,
+        "relaxed": 5,
+        "ended": 16,
+        "seconds": 10.71,
+        "full_wins": 3,
+        "full_losses": 1
+      },
+      "original_full": {
+        "exact": 1,
+        "relaxed": 1,
+        "ended": 16,
+        "seconds": 114.41,
+        "full_wins": 3,
+        "full_losses": 1
+      },
+      "original_verbal": {
+        "exact": 1,
+        "relaxed": 15,
+        "ended": 16,
+        "seconds": 17.42,
+        "full_wins": 3,
+        "full_losses": 1
+      },
+      "trained_base": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 16,
+        "seconds": 9.06,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 16,
+        "seconds": 24.68,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_verbal": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 16,
+        "seconds": 8.43,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    }
+  },
+  "unseen": {
+    "all": {
+      "n": 40,
+      "original_base": {
+        "exact": 1,
+        "relaxed": 5,
+        "ended": 17,
+        "seconds": 35.61,
+        "full_wins": 10,
+        "full_losses": 0
+      },
+      "original_full": {
+        "exact": 1,
+        "relaxed": 5,
+        "ended": 20,
+        "seconds": 117.25,
+        "full_wins": 10,
+        "full_losses": 0
+      },
+      "trained_base": {
+        "exact": 12,
+        "relaxed": 12,
+        "ended": 40,
+        "seconds": 22.24,
+        "full_wins": 0,
+        "full_losses": 1
+      },
+      "trained_full": {
+        "exact": 11,
+        "relaxed": 11,
+        "ended": 39,
+        "seconds": 72.13,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "large": {
+      "n": 8,
+      "original_base": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 0,
+        "seconds": 9.14,
+        "full_wins": 3,
+        "full_losses": 0
+      },
+      "original_full": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 0,
+        "seconds": 33.06,
+        "full_wins": 3,
+        "full_losses": 0
+      },
+      "trained_base": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 8,
+        "seconds": 5.29,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 3,
+        "relaxed": 3,
+        "ended": 8,
+        "seconds": 18.22,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "logic": {
+      "n": 8,
+      "original_base": {
+        "exact": 0,
+        "relaxed": 4,
+        "ended": 8,
+        "seconds": 4.76,
+        "full_wins": 4,
+        "full_losses": 0
+      },
+      "original_full": {
+        "exact": 0,
+        "relaxed": 4,
+        "ended": 8,
+        "seconds": 15.33,
+        "full_wins": 4,
+        "full_losses": 0
+      },
+      "trained_base": {
+        "exact": 5,
+        "relaxed": 5,
+        "ended": 8,
+        "seconds": 3.81,
+        "full_wins": 0,
+        "full_losses": 1
+      },
+      "trained_full": {
+        "exact": 4,
+        "relaxed": 4,
+        "ended": 8,
+        "seconds": 11.72,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "modulo": {
+      "n": 12,
+      "original_base": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 0,
+        "seconds": 13.75,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "original_full": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 0,
+        "seconds": 49.37,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_base": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 12,
+        "seconds": 6.23,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 11,
+        "seconds": 21.92,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "sum": {
+      "n": 12,
+      "original_base": {
+        "exact": 1,
+        "relaxed": 1,
+        "ended": 9,
+        "seconds": 7.96,
+        "full_wins": 3,
+        "full_losses": 0
+      },
+      "original_full": {
+        "exact": 1,
+        "relaxed": 1,
+        "ended": 12,
+        "seconds": 19.49,
+        "full_wins": 3,
+        "full_losses": 0
+      },
+      "trained_base": {
+        "exact": 4,
+        "relaxed": 4,
+        "ended": 12,
+        "seconds": 6.9,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 4,
+        "relaxed": 4,
+        "ended": 12,
+        "seconds": 20.27,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    }
+  },
+  "diagnostic": {
+    "all": {
+      "n": 16,
+      "trained_base": {
+        "exact": 2,
+        "relaxed": 2,
+        "ended": 16,
+        "seconds": 8.5,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 2,
+        "relaxed": 2,
+        "ended": 16,
+        "seconds": 26.3,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_silent": {
+        "exact": 2,
+        "relaxed": 2,
+        "ended": 16,
+        "seconds": 26.16,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "arithmetic": {
+      "n": 4,
+      "trained_base": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 2.57,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 8.15,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_silent": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 8.15,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "logic": {
+      "n": 4,
+      "trained_base": {
+        "exact": 2,
+        "relaxed": 2,
+        "ended": 4,
+        "seconds": 2.03,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 2,
+        "relaxed": 2,
+        "ended": 4,
+        "seconds": 6.33,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_silent": {
+        "exact": 2,
+        "relaxed": 2,
+        "ended": 4,
+        "seconds": 6.35,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "modulo": {
+      "n": 4,
+      "trained_base": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 1.79,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 5.07,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_silent": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 4.99,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    },
+    "ordering": {
+      "n": 4,
+      "trained_base": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 2.12,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_full": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 6.76,
+        "full_wins": 0,
+        "full_losses": 0
+      },
+      "trained_silent": {
+        "exact": 0,
+        "relaxed": 0,
+        "ended": 4,
+        "seconds": 6.68,
+        "full_wins": 0,
+        "full_losses": 0
+      }
+    }
+  }
+}

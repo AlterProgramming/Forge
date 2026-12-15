@@ -12,6 +12,7 @@ def score(output, answer):
 def report(folder):
     data = [json.loads(p.read_text()) for p in Path(folder).rglob("trace-*.json")]
     assert sorted(d["shard"] for d in data) == list(range(4))
+    data.sort(key=lambda d: d["shard"])
     report = {}
     for name in ("model", "revision", "commit", "adapter", "checkpoint"):
         values = {d[name] for d in data}

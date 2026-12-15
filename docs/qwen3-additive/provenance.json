@@ -1,0 +1,52 @@
+{
+  "session": "forge-qwen3-additive-20261215",
+  "source": "AlterProgramming/Agent-Command-Center main registry fallback",
+  "registries": [
+    "memory/registry.json",
+    "capabilities/registry.json",
+    "sessions/registry.json"
+  ],
+  "resolved": [
+    "capability.qwen-execution-recovery.v1",
+    "qwen.working-state-engine.v1"
+  ],
+  "forge_main": "c63b110fce9669cfc9a60f65eba3c45b4858785b",
+  "branch": "research/qwen3-06b-additive-20261215",
+  "base_model": "Qwen/Qwen3-0.6B",
+  "base_revision": "c1899de289a04d12100db370d81485cdf75e47ca",
+  "adapter": {
+    "kind": "forge.qwen-trained-adapter",
+    "base_model": "Qwen/Qwen3-0.6B",
+    "loader": "peft.PeftModel.from_pretrained",
+    "training_run_id": 43657885404,
+    "original_artifact_id": 14140515504,
+    "source_branch": "research/qwen3-protocol-continuation-20261114",
+    "sha256_by_path": {
+      "adapter_model.safetensors": "4ea165d25f8e4e11f8a306ddee3d27558043051699e969cd13ad251db6e8143f",
+      "adapter_config.json": "60636fd64b93d6c2931cb60f1cda341e0b2570201acb64a080171239851cf53e",
+      "results.json": "19a42e2b6b0c3832c70f14b01b70d317360155986921ae87607bbed50b790b9a"
+    },
+    "complete_heldout_16": {
+      "joint_send": 15,
+      "decode": 16,
+      "direct_trained_calc": 0
+    },
+    "limitations": "Researcher-defined protocol; not learned autonomous communication; fresh transfer remains unverified."
+  },
+  "native": {
+    "kernel": "e23e680d134968ad8eaf5b7717b45be8ce868f26",
+    "artifact": 16522559795,
+    "zip_sha256": "bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8",
+    "file_sha256": "9b7eccb86f0aaefdda8abae53329e4808371c508b2dcc3cde3e7a583c17c65fd"
+  },
+  "initial_test_failure": 49633416240,
+  "baseline": 49633652744,
+  "fit": 49634762723,
+  "fit_commit": "e786da5798130d6265bb2a7ad853ef8da24ce03d",
+  "fit_artifact": 16924787174,
+  "trained_sha256": "4b4718dc4ec4eb1c852353d1c4c76136c37cc153783166585581ce843f710daa",
+  "comparison": 49635268733,
+  "comparison_commit": "984518d1fb33ae53ad20aa101fcb32a8b7ac8c31",
+  "addition": 49636272737,
+  "addition_commit": "a95c00558fbd7bffbfe466ebb9cf3a456d6d5b87"
+}

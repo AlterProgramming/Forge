@@ -38,7 +38,7 @@ def main():
     parser.add_argument("x",type=int)
     parser.add_argument("y",type=int)
     parser.add_argument("--handoff",action="store_true")
-    parser.add_argument("--method", choices=METHODS, required=True)
+    parser.add_argument("--method", choices=METHODS, default="continue")
     parser.add_argument("--trace",type=Path)
     args = parser.parse_args()
     torch.set_num_threads(2)
