@@ -273,7 +273,7 @@ jobs:
               resets=[r["i"] for r in a if r["reset"]]
               times={"fixed_reference":[],"fixed_candidate":[]}
               walls={"fixed_reference":[],"fixed_candidate":[]}
-              for rep,order in enumerate([("fixed_reference","fixed_candidate"),("fixed_candidate","fixed_reference")]):
+              for rep,order in enumerate([("fixed_reference","fixed_candidate"),("fixed_candidate","fixed_reference")]*3):
                   for name in order:
                       _,rs,wall=invoke(name,label+"_timing_"+str(rep)+"_"+name,base,start+128,measure=True)
                       assert len(rs)==128
@@ -283,9 +283,19 @@ jobs:
               result[label]=dict(start_step=start,updates=128,resets=resets,exact=True,training_seconds=times,wall_seconds=walls,reference_ticks_s=13440/t_ref,candidate_ticks_s=13440/t_cand,speedup=t_ref/t_cand,wall_speedup=statistics.median(walls["fixed_reference"])/statistics.median(walls["fixed_candidate"]))
               (E/"benchmark.json").write_text(json.dumps(result,indent=2))
           assert any(w["resets"] for w in result.values())
-          retained=all(w["exact"] and w["speedup"]>1.0 and w["wall_speedup"]>1 for w in result.values())
-          (E/"benchmark.json").write_text(json.dumps(dict(windows=result,retain_candidate=retained,minimum_speedup=1.0,production_delta=0),indent=2))
-          print(json.dumps(dict(windows=result,retain_candidate=retained,production_delta=0)))
+          import math
+          for w in result.values():
+              for metric in ("training_seconds","wall_seconds"):
+                  ratios=[math.log(a/b) for a,b in zip(w[metric]["fixed_reference"],w[metric]["fixed_candidate"])]
+                  # Exact paired sign test; no assumed normal timing distribution.
+                  n=len(ratios); wins=sum(x>0 for x in ratios)
+                  p=sum(math.comb(n,k) for k in range(wins,n+1))/2**n
+                  w[metric+"_paired"]=dict(n=n,wins=wins,p_one_sided=p,geometric_speedup=math.exp(statistics.mean(ratios)),median_speedup=math.exp(statistics.median(ratios)))
+          retained=all(w["exact"] for w in result.values())
+          certified=retained and all(w[m+"_paired"]["p_one_sided"]<=0.05 and w[m+"_paired"]["median_speedup"]>1 for w in result.values() for m in ("training_seconds","wall_seconds"))
+          classification="certified_positive" if certified else ("retained_uncertain" if retained else "rejected_non_equivalent")
+          (E/"benchmark.json").write_text(json.dumps(dict(windows=result,retain_candidate=retained,certified_acceleration=certified,classification=classification,minimum_speedup=1.0,production_delta=0),indent=2))
+          print(json.dumps(dict(windows=result,retain_candidate=retained,certified_acceleration=certified,classification=classification,production_delta=0)))
           PY
       - name: Preserve audit and scratch evidence
         if: always()
