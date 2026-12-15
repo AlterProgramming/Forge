@@ -9,7 +9,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       max-parallel: 6
@@ -65,7 +65,7 @@ jobs:
           python -m py_compile experiments/rhythm_adaptive_modulo.py
           python experiments/standard_math.py --check
           mkdir -p adaptive_modulo_results
-          python -u experiments/rhythm_adaptive_modulo.py --shard 0 --dataset ${{ matrix.dataset }} --owner ${{ matrix.owner }} --arm ${{ matrix.arm }} --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 256 --wall-cap 900 --manifest math_manifest --output adaptive_modulo_results | tee adaptive_modulo_results/run.log
+          python -u experiments/rhythm_adaptive_modulo.py --shard 0 --dataset ${{ matrix.dataset }} --owner ${{ matrix.owner }} --arm ${{ matrix.arm }} --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 512 --wall-cap 1800 --manifest math_manifest --output adaptive_modulo_results | tee adaptive_modulo_results/run.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
