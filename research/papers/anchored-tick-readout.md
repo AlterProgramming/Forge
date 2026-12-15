@@ -334,6 +334,20 @@ The two readings are right on different problems. On seed A the channel's direct
 
 Rests on: one model, arithmetic, two seeds, a limit of 10% that was reached in every limited arm and is therefore untuned, and selection on 60 or 120 held-out problems. A keep-what-is-right term was tried once (114) and its arm was selected at a much earlier step, so nothing is concluded about it. Next levers, in order: train the discriminator on these two kinds of answer and measure the picked score against 158 and 142; switch the message off after the answer; then a second model's state as the source, which has to beat this channel.
 
+**Relation to the same-checkpoint port on `research/qwen-4b-relative-innovation-20261215`** (Actions run 49607494728, same day, run independently of this branch). Part by part:
+
+| Part | That branch | This section |
+|---|---|---|
+| Model | `Qwen/Qwen3-4B`, frozen, CPU | Qwen3-4B-Instruct (served copy), frozen, GPU |
+| What the message is made from | the change in the layer-27 state when the model's own 16-token reasoning is appended, after three local ticks | the layer-27 input at the last prompt token and the prompt mean; no extra generation |
+| Port | rank 8, residual on the relative difference, capped at 25% of hidden size, zero at the start | 64 numbers, capped at 10%, zero at the start |
+| Trained on | 12 problems of three families, with a matched-against-wrong-donor margin | 2,800 to 3,700 never-repeating arithmetic problems, loss of the right answer |
+| Read out as | probability of A against B at a fixed prompt, 12 held-out probes | the answer the model writes, 240 problems, two seeds |
+| Result | 7 of 12 without a message, 10 of 12 with the trained port | 119 to 138 and 98 to 126 direct; below the plain model with room to work |
+| Wrong-donor control | 10 of 12 as well, so no donor specificity is shown there; a random donor gives 7 | 113 and 116, so the message is specific to its problem here |
+
+Neither supersedes the other. Both find that a capped, zero-start port on the same checkpoint leaves the anchor intact and moves answers; this section adds the specificity that the 12-probe run could not show, and the 12-probe run uses the tick recurrence itself, which this section's channel does not.
+
 ### 12.3 Long replies
 
 Chains of 8 and 16 arithmetic steps, whole replies saved. At ρ 0.3 with no trust region the ticks changed 2 of 1,675 tokens with carried state and 14 of 1,444 with the state reset at every token; 2 of 8 final answers were right in every arm. At ρ 0.1 inside the trust region (25 items, including 10 GSM8K cases) they changed 12 to 18 of about 6,900. The question whether carried tick state helps a long reply is therefore still untested: where the anchor writes its working it is confident, and the tick state does not move it. Next lever: measure the tick state's size against the hidden state's token by token and find where the generator's signal is lost, before any further coupling.
@@ -341,6 +355,10 @@ Chains of 8 and 16 arithmetic steps, whole replies saved. At ρ 0.3 with no trus
 ### 12.4 What is recorded
 
 From this date every run writes each reply whole, with its question, token ids and the top 8 candidates of every token (plain and tick-driven), and every pick of the discriminator with each candidate's score (`experiments/outrec.py`). Runs before it kept totals or truncated replies. The records themselves are not in this repository.
+
+### 12.5 Record
+
+Branch `research/qwen-anchored-readout-20261214`. Code at commit `f6c2945` and its parent `157a08a`. Runs were made on a local GPU server, not on Actions, so they carry labels in place of run IDs: `k1`-`k4` (controls), `c2`, `c3`, `c5`, `c6`, `c7` (channel), `h1`, `h2` (long replies), all dated 2026-12-15. Kernel checkpoint sha256 `9b7eccb8…c17c65fd` (unchanged). No model weights were altered; the trained channels are not committed. Supersedes: section 11's reading that the picking gain (64 against 55) came from tick-driven answers.
 
 ### Terms
 
