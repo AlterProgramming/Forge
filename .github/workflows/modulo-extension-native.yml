@@ -1,0 +1,297 @@
+name: Modulo immutable seven-arm audit and fixed-shape scratch gate
+on:
+  push:
+    branches: ['research/modulo-extension-native-20261215']
+    paths: ['.github/workflows/modulo-extension-native.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modulo-extension-native-20261215
+  cancel-in-progress: true
+jobs:
+  audit:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {"arm":"prepared","ref":"3fb04c6d4179d16775fc8df08deccadc3248b4b7","modules":"33","mode":"extension","rate":"0.03","id":"16646581766","sha":"289b8aa317624671abb34cf75efafc34930425299a46466bba6bd71e5f0aaac9","prev_id":"16608048731","prev_sha":"7553bcd00075471f5f92cbbad7ecf85ddd88dc23bf1273ec6bacda48b68acb95"}
+          - {"arm":"shuffled","ref":"3fb04c6d4179d16775fc8df08deccadc3248b4b7","modules":"32","mode":"extension","rate":"0.03","id":"16646194839","sha":"6c51526ab290243573fa8c2599819160a0e785a2fde5e241be9da5c2f599dfc7","prev_id":"16608976584","prev_sha":"39c7b598a006368af975a7befd2d8c319faba2232f885addad71ea40c7bb8566"}
+    env:
+      ARM: ${{ matrix.arm }}
+      MODE: ${{ matrix.mode }}
+      MODULES: ${{ matrix.modules }}
+      RATE: ${{ matrix.rate }}
+      ID: ${{ matrix.id }}
+      SHA: ${{ matrix.sha }}
+      PREV_ID: ${{ matrix.prev_id }}
+      PREV_SHA: ${{ matrix.prev_sha }}
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install pinned CPU dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Verify actual latest and predecessor archive bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence latest previous
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ID/zip" > latest.zip
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PREV_ID/zip" > previous.zip
+          echo "$SHA  latest.zip" | sha256sum -c - | tee evidence/latest-sha.txt
+          echo "$PREV_SHA  previous.zip" | sha256sum -c - | tee evidence/previous-sha.txt
+          python -m zipfile -e latest.zip latest
+          python -m zipfile -e previous.zip previous
+          python - <<'PY'
+          import os, pathlib, json, hashlib, torch, math
+          p=pathlib.Path("evidence"); p.mkdir(exist_ok=True)
+          def sha(f): return hashlib.sha256(f.read_bytes()).hexdigest()
+          def load(root):
+              root=pathlib.Path(root)
+              cp=root/"checkpoint.pt"
+              q=torch.load(cp,weights_only=True,map_location="cpu")
+              s=json.loads((root/"night_summary.json").read_text())
+              clock=q["runtime"]["clock"]
+              assert clock==105*q["step"]==s["end_ticks"]
+              assert s["end_ticks"]-s["start_ticks"]==s["delta_ticks"]
+              assert sha(cp)==s["checkpoint_sha256"]
+              assert s["wall_seconds"]>0
+              assert math.isclose(s["ticks_per_second"],s["delta_ticks"]/s["wall_seconds"],rel_tol=1e-10)
+              return q,s,sha(cp)
+          q,s,h=load("latest")
+          old,o,oh=load("previous")
+          handoff=json.loads(pathlib.Path("latest/night_handoff.json").read_text())
+          assert handoff["artifact"]==int(os.environ["PREV_ID"])
+          assert handoff["archive_sha256"]==os.environ["PREV_SHA"]
+          assert handoff["checkpoint_sha256"]==oh
+          assert handoff["ticks"]==o["end_ticks"]==s["start_ticks"]
+          assert q["model"]["V"].shape[1]==int(os.environ["MODULES"])
+          assert s["arm"]==os.environ["ARM"]
+          if os.environ["MODE"]!="original": assert q["rate"]==float(os.environ["RATE"])
+          if os.environ["MODE"]=="extension": assert q["kind"]==os.environ["ARM"]
+          def manifest(x,path=""):
+              if torch.is_tensor(x): return {path:dict(shape=list(x.shape),dtype=str(x.dtype))}
+              if isinstance(x,dict):
+                  return {k:v for a,b in x.items() for k,v in manifest(b,path+"/"+str(a)).items()}
+              if isinstance(x,(tuple,list)):
+                  return {k:v for a,b in enumerate(x) for k,v in manifest(b,path+"/"+str(a)).items()}
+              return {}
+          def finite(x):
+              if torch.is_tensor(x): return not x.is_floating_point() or bool(torch.isfinite(x).all())
+              if isinstance(x,dict): return all(finite(v) for v in x.values())
+              if isinstance(x,(tuple,list)): return all(finite(v) for v in x)
+              return True
+          for key in ("model","runtime","mom"): assert finite(q[key]),key
+          report=dict(arm=os.environ["ARM"],artifact=int(os.environ["ID"]),archive_sha256=os.environ["SHA"],checkpoint_sha256=h,predecessor_checkpoint_sha256=oh,modules=int(q["model"]["V"].shape[1]),step=q["step"],ticks=s["end_ticks"],gap_1b=max(0,10**9-s["end_ticks"]),gap_1t=max(0,10**12-s["end_ticks"]),recorded_ticks_per_second=s["ticks_per_second"],recorded_training_seconds=s["wall_seconds"],summary=s,shape_manifest=manifest({k:q[k] for k in ("model","mom","runtime")}),checkpoint_keys=sorted(q),production_delta_this_workflow=0)
+          (p/"audit.json").write_text(json.dumps(report,indent=2))
+          print(json.dumps({k:v for k,v in report.items() if k not in ("shape_manifest","summary")}),flush=True)
+          PY
+      - name: Fixed-shape extension policy and real-checkpoint scratch equivalence
+        if: matrix.mode == 'extension'
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py oracle_retry.py extension.py experiment/
+          mkdir -p experiment/oracle_run
+          cp latest/checkpoint.pt experiment/oracle_run/checkpoint.pt
+          cd experiment
+          python - <<'PY'
+          import os, pathlib, json, hashlib, shutil, subprocess, sys, time, statistics
+          import torch
+          P=pathlib.Path.cwd()
+          E=P.parent/"evidence"
+          arm=os.environ["ARM"]; expected=int(os.environ["MODULES"])
+          parent=P/"oracle_run/checkpoint.pt"
+          q=torch.load(parent,weights_only=True,map_location="cpu")
+          assert q["model"]["V"].shape[1]==expected
+          original=(P/"oracle_train.py").read_text()
+          (E/"original_trainer.py").write_text(original)
+          def once(s,a,b):
+              assert s.count(a)==1,(a,s.count(a))
+              return s.replace(a,b)
+          # The boundary is the immutable input checkpoint; history and weights are retained.
+          # Instantiate its existing shape directly before loading, rather than calling append/restore.
+          helpers=r'''
+          import os, random, struct
+          EXPECTED=int(os.environ["MODULES"])
+          PARENT=torch.load(pathlib.Path(__file__).parent/"oracle_run/checkpoint.pt",weights_only=True,map_location="cpu")
+          def signature(d):
+              return {k:(tuple(v.shape),str(v.dtype)) for k,v in d.items()}
+          def nested_shape(x):
+              if torch.is_tensor(x):return (tuple(x.shape),str(x.dtype))
+              if isinstance(x,dict):return {k:nested_shape(v) for k,v in x.items()}
+              if isinstance(x,(list,tuple)):return tuple(nested_shape(v) for v in x)
+              return type(x).__name__
+          EXPECTED_SHAPES=signature(PARENT["model"])
+          EXPECTED_MOM=nested_shape(PARENT["mom"])
+          EXPECTED_OPT=nested_shape(PARENT["optimizer"])
+          def forbidden(*args,**kwargs):
+              raise AssertionError("Extension operations forbidden after policy boundary")
+          append=restore=forbidden
+          def instantiate_fixed(m,q):
+              assert signature(q["model"])==EXPECTED_SHAPES
+              assert q["model"]["V"].shape[1]==EXPECTED
+              for name,p in list(m.named_parameters()):
+                  v=q["model"][name]
+                  if p.shape!=v.shape:
+                      assert name in REG
+                      setattr(m,name,nn.Parameter(torch.empty_like(v),requires_grad=p.requires_grad))
+              m.k=EXPECTED
+          def ckguard(q):
+              assert signature(q["model"])==EXPECTED_SHAPES
+              assert q["model"]["V"].shape[1]==EXPECTED
+              assert nested_shape(q["mom"])==EXPECTED_MOM
+              assert nested_shape(q["optimizer"])==EXPECTED_OPT
+              assert len(q["extensions"])==len(PARENT["extensions"])
+              assert len(q["records"])==len(PARENT["records"])
+          def modelguard(m,mom,opt,ident):
+              assert m.k==EXPECTED
+              assert signature(m.state_dict())==EXPECTED_SHAPES
+              assert {k:id(v) for k,v in m.named_parameters()}==ident
+              assert nested_shape(mom)==EXPECTED_MOM
+              assert nested_shape(opt.state_dict())==EXPECTED_OPT
+          def test_guard(m,mom,opt,ident,q):
+              modelguard(m,mom,opt,ident);ckguard(q)
+              for operation in (append,restore):
+                  try:operation()
+                  except AssertionError:pass
+                  else:raise AssertionError("extension operation did not fail")
+              m.k+=1
+              try:
+                  try:modelguard(m,mom,opt,ident)
+                  except AssertionError:pass
+                  else:raise RuntimeError("wrong module count accepted")
+              finally:m.k-=1
+              for key in ("model","mom","optimizer"):
+                  bad=dict(q);bad[key]={}
+                  try:ckguard(bad)
+                  except AssertionError:pass
+                  else:raise RuntimeError("bad checkpoint shape accepted: "+key)
+              modelguard(m,mom,opt,ident)
+          def digest_tree(x):
+              h=hashlib.sha256()
+              def emit(v):
+                  if torch.is_tensor(v):
+                      t=v.detach().cpu().contiguous()
+                      h.update(repr(("tensor",str(t.dtype),tuple(t.shape))).encode())
+                      h.update(t.numpy().tobytes())
+                  elif isinstance(v,np.ndarray):
+                      h.update(repr(("array",str(v.dtype),v.shape)).encode());h.update(v.tobytes())
+                  elif isinstance(v,dict):
+                      h.update(b"{")
+                      for k in sorted(v,key=lambda z:(str(type(z)),str(z))):emit(k);emit(v[k])
+                      h.update(b"}")
+                  elif isinstance(v,(list,tuple)):
+                      h.update(b"[" if isinstance(v,list) else b"(")
+                      for a in v:emit(a)
+                      h.update(b"]")
+                  elif isinstance(v,float):h.update(b"f"+struct.pack("!d",v))
+                  else:h.update(repr((type(v).__name__,v)).encode()+b"\0")
+              emit(x);return h.hexdigest()
+          TRACE=os.environ.get("TRACE","0")=="1"
+          TRACE_PATH=pathlib.Path(os.environ["TRACE_PATH"])
+          '''
+          s=once(original,"P=pathlib.Path(__file__).resolve().parent","P=pathlib.Path(__file__).resolve().parent\n"+helpers)
+          s=once(s,"assert q['model']['V'].shape[1]==7+(q['step']-START)//PERIOD and len(q['extensions'])==(q['step']-START)//PERIOD","ckguard(q)")
+          s=once(s,"q['write_count']<=q['reset_count']<=CAPACITY","0<=q['write_count']<=min(q['reset_count'],CAPACITY)")
+          s=once(s,"TARGET=952381","TARGET=9523810")
+          s=once(s,"restore(m,mom,q['model']['V'].shape[1]);m.load_state_dict(q['model'])","instantiate_fixed(m,q);m.load_state_dict(q['model'])")
+          s=once(s,"    assert first<=a.target","    assert cp.exists() and first<=a.target\n    ident={k:id(v) for k,v in m.named_parameters()};test_guard(m,mom,opt,ident,q)\n    random.seed(11);np.random.seed(11)")
+          start=s.index("        phase=(i-START)%PERIOD")
+          end=s.index("        if (i-START)%RESET==0:",start)
+          s=s[:start]+"        # Fixed-shape policy: no collection, trial append, committed append, or pruning.\n"+s[end:]
+          s=once(s,"    for i in range(first+1,a.target+1):","    for i in range(first+1,a.target+1):\n        modelguard(m,mom,opt,ident);t0=time.perf_counter()")
+          s=once(s,"        # Score-function estimator","        raw_grad=digest_tree({k:v.grad for k,v in m.named_parameters()}) if TRACE else None\n        # Score-function estimator")
+          s=once(s,"        if i%1000==0 or i==a.target:","        modelguard(m,mom,opt,ident)\n        assert st['clock']==i*105\n        elapsed=time.perf_counter()-t0\n        if TRACE:\n            row=dict(i=i,logits=digest_tree(z),loss=digest_tree(loss),raw_grad=raw_grad,grad=digest_tree({k:v.grad for k,v in m.named_parameters()}),weights=digest_tree(m.state_dict()),mom=digest_tree(mom),optimizer=digest_tree(opt.state_dict()),runtime=digest_tree(st),counters=digest_tree([cnt,position,routes,stats,items,coverage,baseline,reset_count,write_count,region_events,boundary_events,records,extensions]),rng=digest_tree([torch.get_rng_state(),np.random.get_state(),random.getstate(),draw,ex,perm,item]),clock=st['clock'],reset=(i-START)%RESET==0,seconds=elapsed)\n            with TRACE_PATH.open('a') as f:f.write(json.dumps(row)+'\\n')\n        elif os.environ.get('MEASURE','0')=='1':\n            with TRACE_PATH.open('a') as f:f.write(json.dumps(dict(i=i,seconds=elapsed))+'\\n')\n        if i%1000==0 or i==a.target:")
+          # Only scratch evaluation is curtailed; training and reset rules are identical.
+          s=once(s,"            if i==a.target:\n                dprobe=","            if False:\n                dprobe=")
+          s=once(s,"            if i==a.target and m.k>7:","            if False:")
+          s=once(s,"verify(q,src,d_full,a.rate,parent_sha);torch.save(q,out/'checkpoint.tmp')","verify(q,src,d_full,a.rate,parent_sha);ckguard(q);torch.save(q,out/'checkpoint.tmp')")
+          # Candidate hoists identical region selection and scalar corrections across tensors.
+          a="            for name in REG:\n                par=getattr(m,name);ma,sq=mom[name]\n                for j in due.nonzero().flatten().tolist():\n                    g=par.grad[j];ma[j].mul_(.9).add_(g,alpha=.1);sq[j].mul_(.999).addcmul_(g,g,value=.001);t=int(cnt[j]);den=sq[j].sqrt()/math.sqrt(1-.999**t)+1e-8;par[j].addcdiv_(ma[j],den,value=-.0003/(1-.9**t))"
+          b="            due_regions=due.nonzero().flatten().tolist()\n            corrections={j:(math.sqrt(1-.999**int(cnt[j])),-.0003/(1-.9**int(cnt[j]))) for j in due_regions}\n            for name in REG:\n                par=getattr(m,name);ma,sq=mom[name]\n                for j in due_regions:\n                    g=par.grad[j];ma[j].mul_(.9).add_(g,alpha=.1);sq[j].mul_(.999).addcmul_(g,g,value=.001);den=sq[j].sqrt()/corrections[j][0]+1e-8;par[j].addcdiv_(ma[j],den,value=corrections[j][1])"
+          # Native layout candidate: contiguous backward weight access, identical scalar accumulation order.
+          kernel=(P/"oracle_kernel.py").read_text()
+          native=once(kernel,"k=V.shape[1];dw=np.zeros_like(W);db=","k=V.shape[1];WT=np.ascontiguousarray(W.transpose(0,2,1));dw=np.zeros_like(WT);db=")
+          native=once(native,"dw[r,i,index]+=du*z[i];dz[i]+=du*W[r,i,index]","dw[r,index,i]+=du*z[i];dz[i]+=du*WT[r,index,i]")
+          native=once(native,"return dw,db,dv,dc,dR,drb,dA,dab","return np.ascontiguousarray(dw.transpose(0,2,1)),db,dv,dc,dR,drb,dA,dab")
+          # Affine loop interchange retains each output's exact accumulation order.
+          native=once(native,"    for i in range(len(x)):\n        for j in range(len(y)): y[j]+=x[i]*w[i,j]","    wt=np.ascontiguousarray(w.T)\n    for j in range(len(y)):\n        for i in range(len(x)): y[j]+=x[i]*wt[j,i]")
+          compile(native,"oracle_kernel_native.py","exec")
+          (P/"oracle_kernel_native.py").write_text(native)
+          (E/"oracle_kernel_native.py").write_text(native)
+          candidate=once(s,"from oracle_kernel import FastNetwork","from oracle_kernel_native import FastNetwork")
+          for name,source in [("fixed_reference",s),("fixed_candidate",candidate)]:
+              compile(source,name+".py","exec")
+              (P/(name+".py")).write_text(source)
+              (E/(name+".py")).write_text(source)
+          (E/"policy.json").write_text(json.dumps(dict(boundary_step=q["step"],boundary_ticks=q["runtime"]["clock"],modules=expected,extension_history_frozen=True,preparation_history_frozen=True,checkpoint_reconstruction="Directly allocate existing shapes before loading; no append/restore; no production mutation",scratch_only=True,candidate="Contiguous native backward and affine loop interchange, exact scalar order"),indent=2))
+          def invoke(name,label,base,target,trace=False,measure=False):
+              out=P/label;out.mkdir()
+              shutil.copy2(base,out/"checkpoint.pt")
+              tracepath=E/(label+".jsonl")
+              env=dict(os.environ,TRACE="1" if trace else "0",MEASURE="1" if measure else "0",TRACE_PATH=str(tracepath))
+              t=time.monotonic()
+              with (E/(label+".log")).open("w") as log:
+                  subprocess.run([sys.executable,name+".py","--kind",arm,"--rate",os.environ["RATE"],"--target",str(target),"--out",label,"--quick"],env=env,stdout=log,stderr=subprocess.STDOUT,check=True)
+              elapsed=time.monotonic()-t
+              rows=[json.loads(x) for x in tracepath.read_text().splitlines()] if tracepath.exists() else []
+              return out/"checkpoint.pt",rows,elapsed
+          first=int(q["step"]); reset=567000+((first-567000)//12288+1)*12288
+          anchor=max(first,reset-64)
+          if anchor>first:
+              warm,_,_=invoke("fixed_reference","scratch_warm",parent,anchor)
+          else:warm=parent
+          windows=[("latest",parent,first)]
+          if anchor!=first:windows.append(("reset",warm,anchor))
+          result={}
+          for label,base,start in windows:
+              _,a,_=invoke("fixed_reference",label+"_ref_trace",base,start+128,trace=True)
+              _,b,_=invoke("fixed_candidate",label+"_cand_trace",base,start+128,trace=True)
+              assert len(a)==len(b)==128
+              for x,y in zip(a,b):
+                  assert {k:v for k,v in x.items() if k!="seconds"}=={k:v for k,v in y.items() if k!="seconds"},(x["i"],[k for k in x if k!="seconds" and x[k]!=y[k]])
+              assert [r["i"] for r in a]==list(range(start+1,start+129))
+              resets=[r["i"] for r in a if r["reset"]]
+              times={"fixed_reference":[],"fixed_candidate":[]}
+              walls={"fixed_reference":[],"fixed_candidate":[]}
+              for rep,order in enumerate([("fixed_reference","fixed_candidate"),("fixed_candidate","fixed_reference")]):
+                  for name in order:
+                      _,rs,wall=invoke(name,label+"_timing_"+str(rep)+"_"+name,base,start+128,measure=True)
+                      assert len(rs)==128
+                      times[name].append(sum(r["seconds"] for r in rs))
+                      walls[name].append(wall)
+              t_ref=statistics.median(times["fixed_reference"]); t_cand=statistics.median(times["fixed_candidate"])
+              result[label]=dict(start_step=start,updates=128,resets=resets,exact=True,training_seconds=times,wall_seconds=walls,reference_ticks_s=13440/t_ref,candidate_ticks_s=13440/t_cand,speedup=t_ref/t_cand,wall_speedup=statistics.median(walls["fixed_reference"])/statistics.median(walls["fixed_candidate"]))
+              (E/"benchmark.json").write_text(json.dumps(result,indent=2))
+          assert any(w["resets"] for w in result.values())
+          retained=all(w["exact"] and w["speedup"]>1.05 and w["wall_speedup"]>1 for w in result.values())
+          (E/"benchmark.json").write_text(json.dumps(dict(windows=result,retain_candidate=retained,production_delta=0),indent=2))
+          print(json.dumps(dict(windows=result,retain_candidate=retained,production_delta=0)))
+          PY
+      - name: Preserve audit and scratch evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-extension-audit-${{ matrix.arm }}-attempt-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
