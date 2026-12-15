@@ -166,3 +166,32 @@ The current paper is a living formulation. It is intentionally open to revision.
 The fundamental experimental unit is the native tick. The object of study is the evolving organization of computation, not merely its output. Computational tick lineage provides an initial language for following the evolution of differences across time, regions and transitions. Its immediate objective is to develop a reproducible account of these dynamics. Its eventual objective is to establish whether their organization can be engineered into capabilities that complement parameter-based learning.
 
 No claim of scientific priority, competitive superiority, or autonomous accumulation of new algorithms is made at this stage. A literature positioning section connecting these measures to perturbation dynamics, finite-time stability, recurrent computation, and causal interventions remains to be developed with verified primary sources.
+
+
+## 10. Empirical addendum: completed native tick-lineage wave
+
+The corrected [run 49428323270](https://github.com/AlterProgramming/Forge/actions/runs/49428323270) completed all eight jobs successfully. Runner RESULT summaries were retrieved and aggregated across four seeds per checkpoint. Each job completed 48 paired trajectories, for 384 total (64 natural history contrasts, 320 local interventions), each observed for 1,680 ticks. All reported frozen weights and bitwise identical unperturbed repetitions. The native throughput ranged from 13,120 to 18,575 ticks/s per runner; this is ordinary inference throughput and not diagnostic trace throughput.
+
+### 10.1 Transition displacement incidence
+
+| Nominal local perturbation norm | Cases with route displacement | Cases with delay-index displacement | Maximum peak gain across checkpoints |
+|---:|---:|---:|---:|
+| 1e-6 | 8/64 | 8/64 | 2,693,408 |
+| 1e-5 | 6/64 | 6/64 | 263,070 |
+| 1e-4 | 9/64 | 9/64 | 26,279 |
+| 1e-3 | 25/64 | 25/64 | 3,420 |
+| 1e-2 | 60/64 | 60/64 | 404 |
+
+The two incidence counts are separately aggregated and do not themselves establish identical case membership or event ordering. Peak gain uses the actual representable initial displacement, not a potentially tiny later trough. At 1e-6 the median peak gain was 2.417 (651M) and 2.323 (632.73M), while the maximum peak state norm reached 2.488 and 2.628 respectively. Means are heavily influenced by exceptional trajectories. The sample reuses initial states and directions across amplitudes; counts are descriptive, not independent estimates of population probabilities.
+
+### 10.2 Natural-history lineages
+
+All 64 natural contrasts exhibited changed route choices and history indices. Mean categorical route differences over 1,680 ticks were 109.59 and 104.31 (out of 10,080 region-tick choices); mean changed delay indices were 10,303.38 and 10,797.53 (out of 20,160 comparisons). Mean final regional distance was 0.2675 and 0.2757. Median maximum renewal ratios were 26.10 and 25.84. These results characterize continued divergence after attenuation, without asserting semantic retention.
+
+### 10.3 Dispersion and a measurement correction
+
+For 1e-6 interventions, mean normalized dispersion rose from 0.0112/0.0315 at tick 1 to 0.7546/0.7872 at tick 21, and 0.8198/0.8191 at tick 105 (651M/632.73M). This describes distribution of squared regional differences, including differences near numerical precision.
+
+The renewal statistic exposed a numerical flaw: one group's reported maximum was approximately 2.54e294, driven by the artificial denominator floor 1e-300 after a zero observed regional norm. This ratio is not a physically interpretable amplification factor. Future reports must distinguish observed zero from nonzero troughs, report absolute regrowth, and use a declared resolution floor calibrated to numerical precision. Peak gain relative to actual initial perturbation does not use this trough denominator.
+
+The principal observation is rare but large delayed divergence in the native float32 dynamics, accompanied in some runs by changes in discrete transitions. A precision audit and first-divergence intervention are needed to establish whether rounded delay choices, router decisions, or other state components initiate these events. The result does not establish learned semantic structures or a rhythm-specific causal effect. Raw paired trajectory artifacts were produced by the runner; this addendum summarizes runner logs and does not independently inspect every archived trajectory.
