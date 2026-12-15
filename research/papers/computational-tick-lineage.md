@@ -1,16 +1,26 @@
-# Computational Tick Lineage
+# Computational Tick Lineage: A Provisional Theory of the Evolution of Differences in Persistent Neural Dynamics
 
-*History access, routing, and prediction in a persistent neural network*
+Working paper 0.4 · 15 December 2026
 
-Working paper 0.3 · 15 December 2026
+**Status:** Living theoretical formulation and cumulative empirical research record; not a peer-reviewed or completed theory.
 
 [PDF of version 0.2](computational-tick-lineage.pdf) · [Data and reproduction guide](computational-tick-lineage/README.md)
 
 ### Abstract
 
-When two executions of a neural network receive identical future inputs, how does a difference in their past reach a later answer? We follow that difference through 1,680 native ticks in two frozen checkpoints of a modular-arithmetic network. Of 320 local perturbations, 108 altered both the choice of a past state and the choice of a communication route. In every one of those pairs, the history index changed first. The route changed a median of 102.5 ticks later. In 23 late events, restoring the original index in a one-tick reconstruction reduced the median distance between the two regional states from 0.01575 to $7.97\times10^{-7}$. Only 48 of the 108 pairs produced a different decoded answer. Of 70 changed answers, two became correct and four became incorrect. A further 64 paired histories show how local differences can grow during global contraction. We call the measured trajectory of a difference its **computational tick lineage**. The evidence links a history read to an immediate state change and leaves its contribution to useful computation open. A separate language-generation assay shows that removing copied terminal residuals reduces repetition without restoring correctness. We introduce functional dissolution as a conjecture about the selective loss of causal influence, distinct from erasing retained information.
+A persistent computational system admits two distinct objects of study: the outputs it produces and the evolving processes from which those outputs emerge. Computational tick lineage is a provisional framework for studying the latter at native temporal resolution. We ask how differences between computational histories evolve, participate in subsequent transitions, and cease to participate, and whether that evolving organization can eventually constitute a productive resource complementary to parameter capacity. When two executions of a neural network receive identical future inputs, how does a difference in their past reach a later answer? We follow that difference through 1,680 native ticks in two frozen checkpoints of a modular-arithmetic network. Of 320 local perturbations, 108 altered both the choice of a past state and the choice of a communication route. In every one of those pairs, the history index changed first. The route changed a median of 102.5 ticks later. In 23 late events, restoring the original index in a one-tick reconstruction reduced the median distance between the two regional states from 0.01575 to $7.97\times10^{-7}$. Only 48 of the 108 pairs produced a different decoded answer. Of 70 changed answers, two became correct and four became incorrect. A further 64 paired histories show how local differences can grow during global contraction. We call the measured trajectory of a difference its **computational tick lineage**. The evidence links a history read to an immediate state change and leaves its contribution to useful computation open. A separate language-generation assay shows that removing copied terminal residuals reduces repetition without restoring correctness. We introduce functional dissolution as a conjecture about the selective loss of causal influence, distinct from erasing retained information.
 
-## 1. A difference that took 630 ticks to reach an answer
+## 1. Research position
+
+The tick-based architecture is the experimental substrate of this research program. Its recurrence is not an intermediate implementation to be discarded when a particular output metric is disappointing. The task is to understand, characterize, and ultimately improve the processes it realizes. This is a methodological commitment, not a claim that the architecture is optimal.
+
+We distinguish observation (what transformations and interactions occur), characterization (their temporal, geometric, statistical and causal properties), and exploitation (whether those properties can be organized into useful capabilities). Output prediction is a legitimate observable but does not exhaust the first two objectives. A difference of magnitude $10^{-6}$ is neither intrinsically important nor intrinsically negligible: its subsequent trajectory, reproducibility and consequences determine the warranted interpretation.
+
+The long-term motivation is to understand whether computational time can complement parameter capacity, particularly under fixed training-data exposure. Equal epochs, equal parameter count and equal compute are distinct comparison regimes. A claim of computational efficiency additionally requires resource accounting; a claim about arithmetic transfer requires verified data splits. We do not infer parameter substitution or autonomous learning from the observations in this paper.
+
+<!-- page -->
+
+### A difference that took 630 ticks to reach an answer
 
 We perturbed the four-coordinate state of region 6 by a distance of $9.76\times10^{-7}$. For 304 ticks, the perturbed network and its unperturbed copy chose the same communication routes and the same history indices. At tick 305, region 4 read its right neighbor at lag 24 instead of 23. The distance between the two networks rose from $7.26\times10^{-7}$ to 0.01039 in one update. Their routes still agreed.
 
@@ -22,7 +32,7 @@ The first route changed at tick 376. At tick 630, the sixth answer changed from 
 
 <!-- page -->
 
-## 2. What a lineage measures
+## 2. A provisional dynamical formulation and lineage measurements
 
 The question is whether a difference introduced at one time can affect which computation occurs later. To answer it, we need to distinguish the state the network exposes, the decisions it makes during an update, and the answer it eventually returns.
 
@@ -34,13 +44,31 @@ $$
 z_{t+1}=F_\theta(z_t,x_t,\phi_t,\xi_t), \qquad s_t=P(z_t)=(s_t^1,\ldots,s_t^6).
 $$
 
-The projection $P$ exposes four coordinates per region. At the boundary $t=0$, two copies differ by a specified intervention or a preceding input. We then match their external inputs, clock schedules and random draws. The internal signals that each network derives from these inputs remain free to differ.
+The projection $P$ exposes four coordinates per region in the modulo implementation, but the framework does not require that dimensionality or a particular readout. Its complete state includes the buffers and controller variables needed to determine subsequent transitions; equality in the public projection does not imply equality of complete state. At the boundary $t=0$, two copies differ by a specified intervention or a preceding input. We then match their external inputs, clock schedules and random draws. The internal signals that each network derives from these inputs remain free to differ.
 
 $$
 \Delta_t=P(z_t^1)-P(z_t^0), \qquad \mathcal L_{[0,T]}=(\Delta_0,\Delta_1,\ldots,\Delta_T).
 $$
 
 A **computational tick lineage** is this ordered difference under a stated intervention, projection and continuation. The same earlier histories can yield different lineages under different future inputs. A lineage therefore belongs to the comparison. We make no assumption that a particular concept or algorithm persists inside either copy.
+
+A schematic regional transition in the modulo system is
+
+$
+s_{t+1}^r=\alpha s_t^r+G_\theta^r(s_t^r,x'_t,m_t^r,\phi_t),
+$
+
+where $\alpha=0.99$ in ordinary active regions and $m_t^r$ includes delayed neighboring vectors and a selected route. This is an abstraction, not a replacement for the native kernel. The 3-, 5- and 7-tick phases and the 11-tick generator schedule distinguish the temporal organization from a single 105-tick block. A block boundary is not a reset.
+
+Where the transition is differentiable and the perturbation remains sufficiently small, the complete-state difference approximately follows
+
+$
+\delta z_{t+k}\approx J_{t+k-1}\cdots J_t\delta z_t,
+$
+
+where $J_t$ is the local derivative of the complete transition with respect to state. Routing, rounded delays and finite-precision arithmetic can invalidate this local approximation; a perturbation may change the very transition sequence through which it evolves. Norm growth is not evidence of learning or chaos. A closed, deterministic, finite-state system eventually repeats under fixed transition conditions, but this does not imply short periods; a driven system can exhibit changing activity. Bounded magnitudes do not imply unbounded independent memory.
+
+<!-- page -->
 
 ### Magnitude, distribution and direction
 
@@ -51,6 +79,30 @@ p_{t,r}=\frac{d_{t,r}^2}{d_t^2}, \qquad H_t=-\frac{\sum_{r=1}^6 p_{t,r}\log p_{t
 $$
 
 Dispersion $H_t$ ranges from zero for one region to one for equal shares. We take $0\log 0=0$ and leave $H_t$ undefined when the entire difference vanishes. The cosine of consecutive nonzero differences measures directional continuity. A trajectory may spread or turn even as its magnitude falls.
+
+### Measurement vocabulary and its extensions
+
+Historical divergence, dispersion, directional continuity and attenuation describe paired differences. Regional arrival is the first crossing of a declared regional-distance threshold, not a causal edge. Routing and delay displacement count mismatches in discrete choices. Phase-conditioned measurements describe associations with the native schedule until phase interventions establish causality. Renewal describes regrowth from a trough; report absolute regrowth and zero intervals separately rather than divide by an artificial floor. Native throughput is the number of ordinary executed ticks per measured wall-clock second, not the magnitude or value of a lineage.
+
+Additional measurements include local transition yield (the distribution of first crossings and choice changes per tick and perturbation scale), lineage recurrence (similarity to an earlier direction or subspace under magnitude-matched null trajectories), cross-lineage interaction (the four-run contrast in C4), and counterfactual dependence graphs (candidate edges tested by interventions rather than correlated arrival).
+
+These measures do not require a prediction change. They are provisional working definitions, not claims of priority over existing dynamical-systems concepts.
+
+<!-- page -->
+
+### Functional lifetime and expression
+
+We extend the lineage framework with a distinction between physical persistence, informational availability and causal participation. A retained difference may lose its influence on one readout while continuing to affect another. Conversely, a repeated state may impede the formation of a useful successor. We call the conjectured reduction of a structure's task-relevant causal influence **functional dissolution**. It need not mean erasure of the underlying values.
+
+For a specified localized state intervention $U$, matched continuation and future observable $Y$, define an effect at horizon $h$ by
+
+$
+A_U(t,h;Y)=D\big(Y_{t+h}^{\mathrm{intact}},Y_{t+h}^{\mathrm{intervened}}\big).
+$
+
+Here $D$ is a declared distance or task-relevant contrast. The intervention and observable define the claim; a zero effect for one observable is not evidence of global absence. With a numerical tolerance and a prespecified horizon window, we can identify intervals of measurable influence and subsequent loss of influence. Restoration and matched sham interventions are needed to distinguish genuine loss of participation from an insensitive readout.
+
+An expression is both an observable event and a new input to future computation. A useful computational lineage may exhibit formation, participation, transformation and dissolution, without those phases necessarily occurring in a fixed order. The information produced by a computation may remain available in text or internal history after the computational process that produced it loses its influence. The expression experiments in Section 8 provide an initial intervention on this distinction; autonomous selective dissolution is not established.
 
 ### Relation to earlier work
 
@@ -225,19 +277,9 @@ Fresh-terminal and full-reset arithmetic trajectories produced identical emitted
 
 <!-- page -->
 
-### Functional lifetime and expression
+### Implications for the lifetime of computation
 
-The experiments motivate a distinction between physical persistence, informational availability and causal participation. A retained difference may lose its influence on one readout while continuing to affect another. Conversely, a repeated state may impede the formation of a useful successor. We call the conjectured reduction of a structure's task-relevant causal influence **functional dissolution**. It need not mean erasure of the underlying values.
-
-For a specified localized state intervention $U$, matched continuation and future observable $Y$, define an effect at horizon $h$ by
-
-$
-A_U(t,h;Y)=D\big(Y_{t+h}^{\mathrm{intact}},Y_{t+h}^{\mathrm{intervened}}\big).
-$
-
-Here $D$ is a declared distance or task-relevant contrast. The intervention and observable define the claim; a zero effect for one observable is not evidence of global absence. With a numerical tolerance and a prespecified horizon window, we can identify intervals of measurable influence and subsequent loss of influence. Restoration and matched sham interventions are needed to distinguish genuine loss of participation from an insensitive readout.
-
-An expression is both an observable event and a new input to future computation. A useful computational lineage may exhibit formation, participation, transformation and dissolution, without those phases necessarily occurring in a fixed order. The information produced by a computation may remain available in text or internal history after the computational process that produced it loses its influence. This is a proposed distinction, not evidence of autonomous selective dissolution.
+The expression-boundary results are an instance of the broader distinction between persistence, availability and participation defined in Section 2. They do not show that a particular useful computational structure has been identified or selectively exhausted. They motivate examining the succession of computational effects alongside their survival.
 
 A stronger test would compare preserving a measured state difference, transporting that difference into the newly bound representation, selectively removing it and restoring it. The experimental roots must share the same emitted prefix, tick phase, future inputs and caches where valid. Gold answers should be used only after generation. Measure effects on subsequent token distributions, task-relevant intermediate results, answer accessibility and termination alongside state distances. A useful intervention must improve meaningful continuation, not merely exchange one repetition pattern for another.
 
@@ -275,11 +317,17 @@ An earlier computation may help the frozen network perform a different, related 
 
 A computational difference may need to cease influencing an expression boundary while leaving its useful information accessible. Test a matched set of localized removal, relative-difference transfer, sham and restoration interventions at verified pre-emission roots. Compare subsequent expression and task-specific causal effects over a fixed native-tick budget. If selective removal only changes surface repetition, or if restoration fails to recover a lost useful effect, the proposed mechanism is not established.
 
+### Cumulative development of the theory
+
+The conjectures are separable: an experiment that does not support temporal capability can still characterize redistribution, history access or dissolution. A prediction improvement alone does not establish a lineage mechanism.
+
+Each characterized phenomenon belongs in a durable registry with its operational definition, units, conditions, trace identifiers, counterexamples, precision limits and links to code and evidence. When an observation recurs, extend its record rather than treating it as a new discovery. A later experiment may refine or overturn a claim, but must retain the evidence and explain the correction. Negative and positive contrasts should accumulate together. The purpose of mathematical formulation is to make an intuition inspectable, comparable and correctable, not to demand a finished theory before observing a system.
+
 ## 10. Conclusion
 
 A network can change which past state it reads, diverge substantially, and still return the same answer. It can also expose identical vectors for nine ticks while retaining different histories. Measuring these paths tells us where to intervene next. The separate expression assay also suggests that persistence alone is an insufficient objective: the conditions under which an earlier computation ceases to participate warrant direct causal measurement.
 
-**The fundamental experimental unit is the native tick. The object of study is the evolving organization of computation, not merely its output.**
+**The fundamental experimental unit is the native tick. The object of study is the evolving organization of computation, not merely its output.** Computational tick lineage provides a vocabulary for following differences across time, regions and transitions, including their formation, propagation, interaction, recurrence and possible loss of functional influence. Its immediate objective is a reproducible account of these dynamics. Its eventual objective is to establish whether their organization can be engineered into capabilities that complement parameter-based learning. No claim of scientific priority, competitive superiority or autonomous accumulation of new algorithms is made at this stage.
 
 <!-- page -->
 
@@ -298,6 +346,10 @@ A network can change which past state it reads, diverge substantially, and still
 **[E5]** [Expression causal forks, run 49183792296](https://github.com/AlterProgramming/Forge/actions/runs/49183792296). [Fork source](https://github.com/AlterProgramming/Forge/blob/5a14563e62089e942885e10e15910b761a42e242/experiments/rhythm_expression_causal_forks.py). Four reconstructed roots, six policies, 96 continuation decisions per policy. Root logit equality was verified across policies; historical prefix replay was imperfect in two cases. These are local counterfactuals, not independent task trials.
 
 **[E6]** [Expression boundary state transfer, run 49611092398](https://github.com/AlterProgramming/Forge/actions/runs/49611092398). [Intervention source](https://github.com/AlterProgramming/Forge/blob/241c04f99c5b58128186530d7ccc3e49efc923dd/experiments/rhythm_expression_boundary.py). Five of six jobs completed at inspection. Job IDs 152780297151 (trigonometry carry), 152780297736 (trigonometry fresh terminal), 152780298066 (arithmetic carry), 152780297681 (arithmetic fresh terminal), and 152780297841 (arithmetic full reset). Table 6 is calculated from WSE_MATH_EMIT log records; native end-of-generation probabilities are taken from sampled BOUNDARY records. The remaining job, 152780297698, is not included. The expression results are exploratory observations from two problems and one inherited checkpoint, and are not pooled with the modulo results.
+
+### Revision record
+
+Version 0.1 established the provisional theory and research position. Version 0.2 added native-trace measurements and one-tick interventions ([commit 84f02c6](https://github.com/AlterProgramming/Forge/commit/84f02c6d0f868a277ff5b68b3ea615e7445704c1)). Version 0.3 added expression-boundary evidence ([commit bb57d41](https://github.com/AlterProgramming/Forge/commit/bb57d41c003c7449d110369780ce4823c63b48b5)). Version 0.4 restores the original full title and research position and incorporates functional dissolution into the foundational formulation. Existing evidence and limitations remain part of the cumulative record. The linked PDF is an archived version 0.2, not the current manuscript.
 
 ### Verification and limits
 
