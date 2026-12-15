@@ -14,6 +14,7 @@ Working note 0.1 · 14 December 2026 · branch `research/qwen-anchored-readout-2
 - With zero ticks the new system is the anchor backbone, token for token. That is a floor the earlier readout did not have.
 - Whether ticks then add anything is an open measurement. Section 6 fixes the cases and the decision rule before any run.
 - First run on a real anchor (section 11): the generator was trained against a discriminator and swapped in, and answers did not change measurably, because the generator's output moves the anchor's output by about 0.1% of probability. With the discriminator picking among the plain and the tick-driven answers, 64 of 120 were right against the plain anchor's 55.
+- Controls and a channel (section 12, 2026-12-15): the gain from picking does not need ticks. A second answer sampled from the plain anchor gives the discriminator as much (119 of 240 against 111 with tick answers; plain 100). A trained message from the anchor's own state, held to 10% of the hidden state's size, raises direct answers on two seeds (119 to 138 and 98 to 126 of 240), but the plain anchor given room to write its working scores higher (158 and 142). The two are right on different problems: one of them is right on 193 and 183.
 
 ## Contents
 
@@ -28,6 +29,7 @@ Working note 0.1 · 14 December 2026 · branch `research/qwen-anchored-readout-2
 9. [Use by AgentBuilder](#9-use-by-agentbuilder)
 10. [Experimental record](#10-experimental-record)
 11. [First run on a real anchor: a trained generator](#11-first-run-on-a-real-anchor-a-trained-generator)
+12. [Controls, a channel from the anchor's own state, and long replies](#12-controls-a-channel-from-the-anchors-own-state-and-long-replies)
 
 ## 1. What was measured before
 
@@ -293,6 +295,52 @@ Decoding is greedy, so each row is one deterministic score on one set of 120 pro
 | 10.2 tokens per second | measured | compiled kernel at 8.7 ms per 105-tick span, one request at a time; the existing throughput and multirate code (`rhythm_tick_throughput.py`, `rhythm_multirate_ticks.py`) was not reused | reuse those two; compile the span with parallel regions; batch requests |
 | Short prompts only | design of this script | the stored prefix is held once per regional copy | share one stored prefix across the six copies |
 | One anchor, arithmetic only | scope of the run | time on the card | the other backbones as message partners; records of working and failing agent moves as data |
+
+## 12. Controls, a channel from the anchor's own state, and long replies
+
+Run on 2026-12-15 on the same anchor (Qwen3-4B-Instruct, served copy) and the same four kinds of exact-answer arithmetic as section 11. Code: `experiments/tick_generator_train.py` (`--mode control`, `--mode horizon`), `experiments/latent_channel.py`, `experiments/outrec.py`. All numbers are measured; each paragraph ends with what they rest on and the next lever.
+
+### 12.1 The picking gain does not need ticks
+
+Section 11 reported 64 of 120 when a discriminator picks among the plain answer and tick-driven answers, and had no control. The control gives the discriminator the same number of extra proposals made by the plain anchor without ticks: sampled at temperature 1, or greedy after the next-best first digit. Two problem sets of 120.
+
+| Second answers made by | ρ 0.1, two proposals | ρ 0.3, three proposals |
+|---|---|---|
+| nobody (plain anchor alone) | 100 of 240 | 100 of 240 |
+| plain anchor, sampled | 117 | 119 |
+| plain anchor, next-best first digit | 110 | 108 |
+| tick system, no trust region | 108 | 111 |
+
+The discriminator is what gains. At neither coupling do tick-driven proposals lead sampled plain ones. Rests on: a discriminator trained without tick examples (section 11's was trained with them), two problem sets, one generator (the original). Next lever: none on this line until the tick state is shown to move the anchor's distribution on tokens where it is unsure (12.3).
+
+### 12.2 A message from the anchor's own state
+
+A linear writer reads the anchor's layer-27 input at the last prompt token and the prompt mean, squashes it to 64 numbers, and a linear reader (zero at the start, so the untrained channel is the plain anchor) adds the result to the layer-27 input at every answer position. The anchor is frozen; about 490,000 weights are trained on never-repeating problems (2,800 to 3,700 per arm, 8 minutes) with the loss of the right answer. The channel scored is the one with the most held-out answers right. Test: 240 problems.
+
+The first version had no limit on the message and broke the anchor: 74 of 240 against 119 plain. Holding the message's root-mean-square to 10% of the hidden state's removed the damage:
+
+| Arm | Seed A | Seed B |
+|---|---|---|
+| plain, answer read as the first number within 8 tokens | 119 | 98 |
+| channel, limit 10%, same reading | 138 | 126 |
+| channel fed another problem's message | 113 | 116 |
+| plain with 80 tokens of room, answer read as the last number | 158 | 142 |
+| channel with 80 tokens of room | 92 | 76 |
+| limit 20% (seed A): direct / with room | 122 / 26 | |
+
+What this shows. The message carries content about its own problem (138 against 113; 126 against 116). On problems where the plain anchor gave a finished answer the channel is level (seed A: 12 wrong answers corrected, 14 right ones broken); most of its gain is on problems where the plain anchor had started to write working and was cut off. Given room, the plain anchor does better than the channel's direct answer. With room, the channel's own replies degrade, because the message stays on for the whole reply and it was trained on answer positions only.
+
+The two readings are right on different problems. On seed A the channel's direct answer is right on 35 problems where the plain anchor with room is wrong, and one of the two is right on 193 of 240 (seed B: 41 and 183). The plain anchor's own two readings (direct, with room) give 168 and 154. So the channel adds answers that neither plain reading has; a picker between the channel's direct answer and the plain worked answer has 193 and 183 as its ceiling against 158 and 142.
+
+Rests on: one model, arithmetic, two seeds, a limit of 10% that was reached in every limited arm and is therefore untuned, and selection on 60 or 120 held-out problems. A keep-what-is-right term was tried once (114) and its arm was selected at a much earlier step, so nothing is concluded about it. Next levers, in order: train the discriminator on these two kinds of answer and measure the picked score against 158 and 142; switch the message off after the answer; then a second model's state as the source, which has to beat this channel.
+
+### 12.3 Long replies
+
+Chains of 8 and 16 arithmetic steps, whole replies saved. At ρ 0.3 with no trust region the ticks changed 2 of 1,675 tokens with carried state and 14 of 1,444 with the state reset at every token; 2 of 8 final answers were right in every arm. At ρ 0.1 inside the trust region (25 items, including 10 GSM8K cases) they changed 12 to 18 of about 6,900. The question whether carried tick state helps a long reply is therefore still untested: where the anchor writes its working it is confident, and the tick state does not move it. Next lever: measure the tick state's size against the hidden state's token by token and find where the generator's signal is lost, before any further coupling.
+
+### 12.4 What is recorded
+
+From this date every run writes each reply whole, with its question, token ids and the top 8 candidates of every token (plain and tick-driven), and every pick of the discriminator with each candidate's score (`experiments/outrec.py`). Runs before it kept totals or truncated replies. The records themselves are not in this repository.
 
 ### Terms
 

@@ -28,6 +28,9 @@ LAM = .99
 T = dict(kernel=0., layer=0., read=0., open=0., back=0.)
 
 
+from outrec import Rec
+
+
 class Stop(Exception):
     pass
 
@@ -229,7 +232,9 @@ class Anchor:
         out = self.m.model(input_ids=torch.tensor([ids], device=self.dev), use_cache=True)
         cache, got = out.past_key_values, []
         for _ in range(max_new):
-            tok = int(self.m.lm_head(out.last_hidden_state[:, -1]).float().argmax(-1))
+            z = self.m.lm_head(out.last_hidden_state[:, -1]).float()[0]
+            Rec.step(z)
+            tok = int(z.argmax())
             got.append(tok)
             if self.done(got):
                 break
@@ -427,6 +432,7 @@ def problems(kind, n, rng):
 
 def parse(A, toks):
     """The first whole number in the reply (the prompt already ends with '=')."""
+    Rec.add(A.tok, toks, A.eos)
     found = re.search(r"\d+", A.tok.decode([t for t in toks if t != A.eos]))
     return int(found.group()) if found else None
 
@@ -526,6 +532,7 @@ def decode(A, K, g, B, p, a, spans, eps, max_new=8, rho=None):
     for _ in range(max_new):
         lp1, lp0 = run.token_step(g, B, spans, False)
         q, _ = tilt(lp0, lp1, eps)
+        Rec.step(q, lp0)
         tok = int(q.argmax())
         tv.append(float((lp1.exp() - lp0.exp()).abs().sum() / 2))
         flips += int(tok != int(lp0.argmax()))
@@ -542,6 +549,7 @@ def evaluate(A, K, G, B, items, a, eps, D=None, tag=""):
     right = flips = ntok = retried = 0
     tvs, answers = [], []
     for p in items:
+        Rec.ctx = dict(arm=tag, kind=p["kind"], q=p.get("q"), gold=p.get("ans", p.get("gold")))
         toks, tv, fl = decode(A, K, g, B, p, a, a.spans, eps)
         val = parse(A, toks)
         if D is not None and val is not None and disc_score(A, D, p, val) < 0:
@@ -572,6 +580,7 @@ def rerank(A, K, G, B, D, items, a, tag):
     g = G.np()
     right = plain = among = ncand = changed = 0
     for p in items:
+        Rec.ctx = dict(arm=tag, kind=p["kind"], q=p.get("q"), gold=p.get("ans", p.get("gold")))
         cands = {}
         if p["base"] is not None:
             cands[p["base"]] = "plain"
@@ -580,7 +589,66 @@ def rerank(A, K, G, B, D, items, a, tag):
             if val is not None:
                 cands.setdefault(val, f"ticks_x{mult:g}")
         if cands:
-            pick = max(cands, key=lambda c: disc_score(A, D, p, c))
+            scores = {c: float(disc_score(A, D, p, c)) for c in cands}
+            pick = max(scores, key=scores.get)
+            Rec.note(arm=tag, kind=p["kind"], q=p.get("q"), gold=p["ans"], pick=pick,
+                     candidates=[dict(value=c, made_by=str(cands[c]), judge_score=round(scores[c], 4)) for c in cands])
+            right += int(pick == p["ans"])
+            changed += int(pick != p["base"])
+        plain += int(p["base"] == p["ans"])
+        among += int(p["ans"] in cands)
+        ncand += len(cands)
+    row = dict(arm=tag, n=len(items), correct=right, accuracy=right / len(items), plain_correct=plain,
+               right_answer_among_candidates=among, mean_candidates=round(ncand / len(items), 2),
+               picks_differing_from_plain=changed, seconds=round(time.perf_counter() - t0, 1))
+    print("EVAL", json.dumps(row), flush=True)
+    return row
+
+
+@torch.no_grad()
+def plain_variant(A, ids, first_rank=0, temp=0., gen=None, max_new=8):
+    """A second answer from the plain anchor, with no ticks: either sampled at a temperature, or greedy after
+    taking the first_rank-th next-best token at the first step that writes a digit."""
+    out = A.m.model(input_ids=torch.tensor([ids], device=A.dev), use_cache=True)
+    cache, got, forced = out.past_key_values, [], False
+    for _ in range(max_new):
+        z = A.m.lm_head(out.last_hidden_state[:, -1]).float()[0]
+        Rec.step(z)
+        tok = int(z.argmax())
+        if temp > 0:
+            tok = int(torch.multinomial((z / temp).softmax(-1).cpu(), 1, generator=gen))
+        elif first_rank and not forced and re.search(r"\d", A.tok.decode([tok])):
+            tok = int(z.topk(first_rank + 1).indices[first_rank])
+            forced = True
+        got.append(tok)
+        if A.done(got):
+            break
+        out = A.m.model(input_ids=torch.tensor([[tok]], device=A.dev), past_key_values=cache, use_cache=True)
+        cache = out.past_key_values
+    return got
+
+
+def rerank_plain(A, D, items, a, tag, how):
+    """The control for rerank(): the same number of extra proposals, made by the plain anchor without ticks."""
+    t0 = time.perf_counter()
+    gen = torch.Generator().manual_seed(a.seed + 31)
+    right = plain = among = ncand = changed = 0
+    for p in items:
+        Rec.ctx = dict(arm=tag, kind=p["kind"], q=p.get("q"), gold=p.get("ans", p.get("gold")))
+        cands = {}
+        if p["base"] is not None:
+            cands[p["base"]] = "plain"
+        for j in range(1, len(a.rerank_rhos) + 1):
+            toks = (plain_variant(A, p["ids"], temp=a.control_temp, gen=gen) if how == "sampled"
+                    else plain_variant(A, p["ids"], first_rank=j))
+            val = parse(A, toks)
+            if val is not None:
+                cands.setdefault(val, f"{how}_{j}")
+        if cands:
+            scores = {c: float(disc_score(A, D, p, c)) for c in cands}
+            pick = max(scores, key=scores.get)
+            Rec.note(arm=tag, kind=p["kind"], q=p.get("q"), gold=p["ans"], pick=pick,
+                     candidates=[dict(value=c, made_by=str(cands[c]), judge_score=round(scores[c], 4)) for c in cands])
             right += int(pick == p["ans"])
             changed += int(pick != p["base"])
         plain += int(p["base"] == p["ans"])
@@ -598,6 +666,7 @@ def plain_eval(A, items, tag="plain"):
     right = ntok = 0
     answers = []
     for p in items:
+        Rec.ctx = dict(arm=tag, kind=p["kind"], q=p.get("q"), gold=p.get("ans", p.get("gold")))
         toks = A.greedy(p["ids"], 8)
         val = parse(A, toks)
         right += int(val == p["ans"])
@@ -608,6 +677,170 @@ def plain_eval(A, items, tag="plain"):
                seconds=round(sec, 1), tokens_per_second=round(ntok / sec, 2))
     print("EVAL", json.dumps(row), flush=True)
     return row, answers
+
+
+# ---------------------------------------------------------------- long horizon
+LONG_SYSTEM = "Work step by step. Finish with a line of the form 'Answer: <number>'."
+
+
+def chain(n, rng):
+    """A running computation of n steps. The reply must write the value after every step, so the first wrong
+    step can be found, not only whether the last value is right."""
+    v = rng.randint(10, 99)
+    start, steps, vals = v, [], []
+    for _ in range(n):
+        ops = ["add", "mul"] + (["sub"] if v > 20 else []) + (["mod"] if v > 60 else [])
+        op = "mod" if v > 999 else rng.choice(ops)
+        if op == "add":
+            k = rng.randint(11, 99); v += k; steps.append(f"add {k}")
+        elif op == "sub":
+            k = rng.randint(3, min(v - 1, 99)); v -= k; steps.append(f"subtract {k}")
+        elif op == "mul":
+            k = rng.randint(2, 9); v *= k; steps.append(f"multiply by {k}")
+        else:
+            k = rng.randint(7, 97); v %= k; v += 10; steps.append(f"take the remainder after dividing by {k}, then add 10")
+        vals.append(v)
+    q = (f"Start with {start}. Apply these {n} steps in order. After each step write one line 'k: value' with the step "
+         "number and the value so far, and nothing else on that line.\n"
+         + "\n".join(f"{i + 1}) {t}" for i, t in enumerate(steps)))
+    return dict(kind=f"chain{n}", q=q, gold=float(v), vals=vals, max_new=100 + 30 * n)
+
+
+def long_prompt(A, q):
+    text = A.tok.apply_chat_template([{"role": "system", "content": LONG_SYSTEM}, {"role": "user", "content": q}],
+                                     tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    return A.tok(text, add_special_tokens=False).input_ids
+
+
+def long_score(A, p, toks):
+    Rec.add(A.tok, toks, A.eos)
+    text = A.tok.decode([t for t in toks if t != A.eos])
+    m = re.findall(r"Answer:\s*\$?\s*(-?[\d,]*\.?\d+)", text)
+    val = None
+    if m:
+        try:
+            val = float(m[-1].replace(",", ""))
+        except ValueError:
+            val = None
+    row = dict(correct=bool(val is not None and abs(val - p["gold"]) < 1e-6), answered=val is not None,
+               ended=bool(toks and toks[-1] == A.eos), tokens=len(toks))
+    if "vals" in p:
+        got = {}
+        for line in text.splitlines():
+            mm = re.match(r"\s*(\d+)\s*[:.)]\s*(.*)$", line)
+            if mm:
+                nums = re.findall(r"-?\d+", mm.group(2).replace(",", ""))
+                if nums and int(mm.group(1)) not in got:
+                    got[int(mm.group(1))] = int(nums[-1])
+        k = 0
+        while k < len(p["vals"]) and got.get(k + 1) == p["vals"][k]:
+            k += 1
+        row.update(steps_right=k, steps=len(p["vals"]))
+    return row, text
+
+
+@torch.no_grad()
+def long_plain(A, ids, max_new):
+    out = A.m.model(input_ids=torch.tensor([ids], device=A.dev), use_cache=True)
+    cache, got = out.past_key_values, []
+    for _ in range(max_new):
+        z = A.m.lm_head(out.last_hidden_state[:, -1]).float()[0]
+        Rec.step(z)
+        tok = int(z.argmax())
+        got.append(tok)
+        if tok == A.eos:
+            break
+        out = A.m.model(input_ids=torch.tensor([[tok]], device=A.dev), past_key_values=cache, use_cache=True)
+        cache = out.past_key_values
+    return got
+
+
+def long_ticks(A, K, g, B, ids, a, max_new, carry, eps):
+    """carry=True: the tick state and the kernel's state run on from token to token. carry=False: both start
+    from nothing at every token, so each token gets the same ticks but no memory of earlier ones."""
+    run = Run(A, K, ids, a.rho)
+    got, tv, flips = [], 0., 0
+    for _ in range(max_new):
+        if not carry:
+            run.st = K.fresh()
+            run.state = torch.zeros_like(run.state)
+            run.n = torch.zeros_like(run.n)
+        lp1, lp0 = run.token_step(g, B, a.spans, False)
+        q, _ = tilt(lp0, lp1, eps)
+        Rec.step(q, lp0)
+        tok = int(q.argmax())
+        tv += float((lp1.exp() - lp0.exp()).abs().sum() / 2)
+        flips += int(tok != int(lp0.argmax()))
+        got.append(tok)
+        if tok == A.eos:
+            break
+        run.push(tok)
+    return got, tv / max(len(got), 1), flips
+
+
+def horizon(A, K, G, B, a, out):
+    """Long replies: plain anchor, ticks whose state carries across the reply (at each memory length in --lams),
+    and ticks that start from nothing at every token. Carried against reset is the test of the carried state."""
+    global LAM
+    rng = random.Random(a.seed + 11)
+    items = []
+    for n in [int(x) for x in a.chains.split(",") if x]:
+        items += [chain(n, rng) for _ in range(a.n_chain)]
+    if a.gsm and a.n_gsm:
+        rows = [json.loads(l) for l in Path(a.gsm).read_text().splitlines() if l.strip()][:a.n_gsm]
+        for r in rows:
+            try:
+                items.append(dict(kind="gsm8k", q=r["problem"], gold=float(str(r["gold"]).replace(",", "")),
+                                  max_new=a.max_new))
+            except ValueError:
+                pass
+    for p in items:
+        p["ids"] = long_prompt(A, p["q"])
+    lams = [float(x) for x in a.lams.split(",")]
+    eps_h = None if a.no_trust else a.eps
+    arms = [("plain", None, None, None)]
+    arms += [(f"ticks_carried_lam{lams[0]}", True, lams[0], eps_h)]
+    arms += [(f"ticks_reset_every_token_lam{lams[0]}", False, lams[0], eps_h)]
+    arms += [(f"ticks_carried_lam{l}", True, l, eps_h) for l in lams[1:]]
+    if eps_h is not None and not a.lean:
+        arms += [(f"ticks_carried_lam{lams[0]}_no_trust_region", True, lams[0], None)]
+    g = G.np()
+    lam0, summary = LAM, []
+    with (out / "horizon.jsonl").open("w") as f:
+        for tag, carry, lam, eps in arms:
+            t0 = time.perf_counter()
+            by = {}
+            for i, p in enumerate(items):
+                Rec.ctx = dict(arm=tag, kind=p["kind"], q=p.get("q"), gold=p.get("ans", p.get("gold")))
+                Rec.ctx["item"] = i
+                if carry is None:
+                    toks, tv, flips = long_plain(A, p["ids"], p["max_new"]), 0., 0
+                else:
+                    LAM = lam
+                    toks, tv, flips = long_ticks(A, K, g, B, p["ids"], a, p["max_new"], carry, eps)
+                    LAM = lam0
+                row, text = long_score(A, p, toks)
+                row.update(arm=tag, item=i, kind=p["kind"], mean_tv_from_plain=round(tv, 5),
+                           steps_where_ticks_changed_the_token=flips, text=text)
+                f.write(json.dumps(row) + "\n")
+                f.flush()
+                b = by.setdefault(p["kind"], dict(n=0, correct=0, answered=0, ended=0, tokens=0, steps_right=0, steps=0,
+                                                  changed=0))
+                b["n"] += 1
+                for k in ("correct", "answered", "ended", "tokens"):
+                    b[k] += int(row[k])
+                b["steps_right"] += row.get("steps_right", 0)
+                b["steps"] += row.get("steps", 0)
+                b["changed"] += flips
+            sec = time.perf_counter() - t0
+            ntok = sum(b["tokens"] for b in by.values())
+            row = dict(arm=tag, n=len(items), correct=sum(b["correct"] for b in by.values()),
+                       steps_right_before_first_error=sum(b["steps_right"] for b in by.values()),
+                       steps=sum(b["steps"] for b in by.values()), tokens=ntok, seconds=round(sec, 1),
+                       tokens_per_second=round(ntok / max(sec, 1e-9), 2), by_kind=by)
+            print("HORIZON", json.dumps(row), flush=True)
+            summary.append(row)
+    return summary
 
 
 # ---------------------------------------------------------------- generator training
@@ -862,6 +1095,8 @@ def main(a):
     torch.set_num_threads(a.threads)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    Rec.open(out, script="tick_generator_train", mode=a.mode, settings={k: v for k, v in vars(a).items()
+                                                                        if isinstance(v, (int, float, str, bool))})
     K = Kernel(a.kernel, a.checkpoint)
     A = Anchor(a)
     G_old = Gen(K.weights)
@@ -877,10 +1112,20 @@ def main(a):
                   dtype=str(A.dtype), checkpoint_sha256=K.sha, ticks_per_token=105 * a.spans, rho=a.rho, eps=a.eps,
                   args=vars(a), generator_weights=sum(p.numel() for p in G.parameters()))
     print("START", json.dumps(report), flush=True)
+    if a.mode == "horizon":
+        Gh = G_old
+        if a.generator:
+            Gh = Gen(K.weights)
+            sd = torch.load(a.generator, map_location="cpu")
+            Gh.load_state_dict({k.removeprefix("generator."): v for k, v in sd.items()})
+        report["horizon"] = horizon(A, K, Gh, B0, a, out)
+        (out / "report.json").write_text(json.dumps(report, indent=1))
+        return
     rng = random.Random(a.seed)
 
     def prep(items):
         for p in items:
+            Rec.ctx = dict(arm="plain_first_pass", kind=p["kind"], q=p["q"], gold=p["ans"])
             p["ids"] = A.prompt(p["q"], p["pre"])
             p["base"] = parse(A, A.greedy(p["ids"], 8))
         return items
@@ -910,6 +1155,21 @@ def main(a):
     report["checks"] = checks(A, K, G_old, a, dev)
     if a.mode == "check":
         (out / "report.json").write_text(json.dumps(report, indent=1))
+        return
+    if a.mode == "control":
+        # Does the gain from "discriminator picks" need ticks? Same judge, same number of extra proposals,
+        # proposals made with ticks and without.
+        a.rerank_rhos = [float(v) for v in a.rerank_rhos.split(",")]
+        D, drep = train_disc(A, disc_rows(A, train, rng, None), disc_rows(A, dev, rng, None), a.seed + 1)
+        report["discriminator"] = [drep]
+        evals = [plain_eval(A, test)[0]]
+        evals.append(rerank_plain(A, D, test, a, "picks_among_plain_and_sampled_plain_answers", "sampled"))
+        evals.append(rerank_plain(A, D, test, a, "picks_among_plain_and_next_best_plain_answers", "next_best"))
+        evals.append(rerank(A, K, G_old, B0, D, test, a, "picks_among_plain_and_tick_answers"))
+        report["evals"] = evals
+        (out / "report.json").write_text(json.dumps(report, indent=1))
+        print("DONE", json.dumps(dict(evals=[(e["arm"], e["correct"], e["n"], e.get("right_answer_among_candidates"))
+                                             for e in evals])), flush=True)
         return
     report["speed"] = speed(A, K, G_old, B0, a)
     report["grip"] = grip(A, K, dict(old=G_old, zero_output=G_zero, random=G_rand), B0, dev[:a.grip], a)
@@ -1002,7 +1262,7 @@ def main(a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--mode", default="train", choices=["train", "check"])
+    p.add_argument("--mode", default="train", choices=["train", "check", "horizon", "control"])
     p.add_argument("--kernel", required=True, help="folder with oracle_kernel.py and the seed's train.py")
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--loader", required=True, help="file that defines load_model(device, layers) and BASE")
@@ -1038,4 +1298,13 @@ if __name__ == "__main__":
     p.add_argument("--log-every", type=int, default=5)
     p.add_argument("--lean", action="store_true", help="skip the random-generator and no-trust-region baselines")
     p.add_argument("--rerank-rhos", default="1,3,10", help="multiples of rho used to propose answers for reranking")
+    p.add_argument("--no-trust", action="store_true", help="horizon mode: no trust region on any tick arm")
+    p.add_argument("--control-temp", type=float, default=1., help="temperature of the sampled plain proposals")
+    p.add_argument("--chains", default="8,16,24", help="lengths of the running computations (horizon mode)")
+    p.add_argument("--n-chain", type=int, default=8, help="problems per length")
+    p.add_argument("--gsm", default="", help="jsonl of word problems with 'problem' and 'gold'")
+    p.add_argument("--n-gsm", type=int, default=16)
+    p.add_argument("--max-new", type=int, default=320)
+    p.add_argument("--lams", default="0.99,0.999", help="memory of the carried tick state; 0.99 is about 20 tokens")
+    p.add_argument("--generator", default="", help="state dict of a trained generator to use in horizon mode")
     main(p.parse_args())
