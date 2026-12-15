@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.8.0+cpu
+transformers==4.57.3
+peft==0.18.0
+accelerate
+safetensors
+numpy==2.2.6
+numba==0.61.2
