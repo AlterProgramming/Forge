@@ -9,10 +9,10 @@ OUT=Path("self_transposition_results"); OUT.mkdir(exist_ok=True)
 torch.set_num_threads(2)
 torch.manual_seed(20261215)
 TASKS=[
- ("A train travels 48 km in 40 minutes. At the same speed how far in 25 minutes?", "30 km", "32 km"),
- ("A tank contains 36 liters. One third is removed, then one fourth of the remainder is removed. How much remains?", "18 liters","21 liters"),
- ("A rectangle has perimeter 42 and length 13. What is its area?", "104","117"),
- ("A price is reduced by 20 percent then increased by 25 percent. What is its final value relative to the original?", "100 percent","105 percent"),
+ ("A $240 item is discounted by 15 percent, then taxed by 10 percent. What is the final price?", "224.40", "228"),
+ ("A bag has 5 red and 7 blue balls. Two are drawn without replacement. Given the first is red, what is the probability the second is blue?", "7/11","7/12"),
+ ("What is the remainder of 7 raised to the power 23 when divided by 13?", "2","6"),
+ ("Three identical workers make 120 units in 5 hours. How many units do eight workers make in 3 hours?", "192","160"),
 ]
 def rms(x): return x.float().square().mean().sqrt().clamp_min(1e-12)
 def unit(x): return x.float()/rms(x)
@@ -26,7 +26,7 @@ def main():
     layer_idx=3*len(model.model.layers)//4
     layer=model.model.layers[layer_idx]
     results=[]
-    report=dict(model=MODEL,revision=getattr(model.config,"_commit_hash",None),layers=len(model.model.layers),layer=layer_idx,periods=[3,5],transfer_tick=10,donor_last_tick=9,followup_tick=15,load_seconds=time.perf_counter()-t,rows=results,limitations=["One shared frozen checkpoint; independent regional states, not independent weight copies.","Local centered decoder recurrence with fixed prefix; no inherited router, delay, generator or 463M-tick state.","Single additive direct same-layer innovation, not exchange of token text or full hidden state.","Synthetic state seed; fixed-prompt two-choice readout, not free generation or proof of compositional learning."])
+    report=dict(model=MODEL,revision=getattr(model.config,"_commit_hash",None),layers=len(model.model.layers),layer=layer_idx,periods=[3,5],transfer_tick=10,donor_last_tick=9,followup_tick=15,load_seconds=time.perf_counter()-t,rows=results,limitations=["One shared frozen checkpoint; independent regional states, not independent weight copies.","Local centered decoder recurrence with fixed prefix; no inherited router, delay, generator or 463M-tick state.","Single additive direct same-layer innovation, not exchange of token text or full hidden state.","Donor seeds are same-layer differences induced by self-generated open-ended reasoning. Donor never sees options or answer labels. Scratch may contain numerical answers; this is not proof of abstraction. Fixed-prompt two-choice receiver readout."])
     def save():
         report["seconds"]=time.perf_counter()-t
         (OUT/"report.json").write_text(json.dumps(report,indent=2,allow_nan=False))
@@ -76,30 +76,49 @@ def main():
         h=layer.register_forward_pre_hook(patch,with_kwargs=True)
         try: return score(model(**tokens(a["text"]),use_cache=False,logits_to_keep=1).logits,correct)
         finally:h.remove()
+    def donor_prefix(task):
+        stem="Problem: "+task[0]+"\nWork it out step by step.\nReasoning:"
+        inputs=tokens(stem)
+        generated=model.generate(**inputs,max_new_tokens=24,do_sample=False,
+                                 pad_token_id=tok.eos_token_id,use_cache=True)
+        scratch=tok.decode(generated[0,inputs["input_ids"].shape[-1]:],skip_special_tokens=True)
+        before=anchor(stem+"\nAnswer:")
+        after=anchor(stem+scratch+"\nAnswer:")
+        delta=after["h"][:,-1:].float()-before["h"][:,-1:].float()
+        return before,delta,scratch
+    donors=[]
+    for task in TASKS:
+        donors.append(donor_prefix(task))
+        print("DONOR_READY",len(donors),flush=True)
     for i,task in enumerate(TASKS):
-        a=anchor(prompt(task,i));b=anchor(prompt(TASKS[(i+1)%len(TASKS)],(i+1)%2))
-        correct="A" if i%2==0 else "B"
+      for order in [0,1]:
+        a=anchor(prompt(task,order))
+        src,delta,scratch=donors[i]
+        b,wrong_delta,wrong_scratch=donors[(i+1)%len(TASKS)]
+        correct="A" if order%2==0 else "B"
         shape=a["h"][:,-1:].shape
         gen=torch.Generator().manual_seed(1000+i)
-        seed=unit(torch.randn(shape,generator=gen))
-        recv=.08*a["scale"]*unit(torch.randn(shape,generator=gen))
-        source0=.08*a["scale"]*seed
-        donor=source0.clone();wrong=.08*b["scale"]*seed
-        # Counterfactual donor uses same seed and frequency but different problem.
+        recv=torch.zeros(shape)
+        source0=.08*src["scale"]*unit(delta)
+        donor=source0.clone()
+        wrong=.08*b["scale"]*unit(wrong_delta)
         for tick in range(1,10):
-            if tick%3==0: donor=local(a,donor);wrong=local(b,wrong)
+            if tick%3==0: donor=local(src,donor);wrong=local(b,wrong)
             if tick%5==0: recv=local(a,recv)
-        magnitude=rms(donor)
-        random=unit(torch.randn(shape,generator=gen))*magnitude
-        # Match injected RMS exactly for all nonzero donor arms.
-        arms={"sham":torch.zeros_like(donor),"same_problem_tick9":donor,
+        magnitude=.08*a["scale"]
+        perm=torch.randperm(donor.numel(),generator=gen)
+        arms={"sham":torch.zeros_like(donor),
+              "same_problem_tick9":unit(donor)*magnitude,
               "wrong_problem_tick9":unit(wrong)*magnitude,
               "same_problem_tick0":unit(source0)*magnitude,
-              "random_equal_rms":random,
-              "receiver_own_equal_rms":unit(recv)*magnitude}
-        row=dict(task=i,prompt=a["text"],correct=correct,base=score(a["base_logits"],correct),
-                 pre_transfer=read(a,recv,correct),donor_tick9_rms=float(magnitude/a["scale"]),
-                 donor_change=float(rms(donor-source0)/a["scale"]),
+              "random_equal_rms":unit(torch.randn(shape,generator=gen))*magnitude,
+              "coordinate_permutation":unit(donor.flatten()[perm].reshape(shape))*magnitude,
+              "negative_same_problem":-unit(donor)*magnitude}
+        row=dict(task=i,order=order,prompt=a["text"],correct=correct,
+                 self_generated_scratch=scratch,wrong_scratch=wrong_scratch,
+                 base=score(a["base_logits"],correct),pre_transfer=read(a,recv,correct),
+                 donor_tick9_rms=float(rms(donor)/src["scale"]),
+                 donor_change=float(rms(donor-source0)/src["scale"]),
                  wrong_source_cos=float(torch.nn.functional.cosine_similarity(donor.flatten(),wrong.flatten(),dim=0)),arms={})
         sham10=local(a,recv);sham15=local(a,sham10)
         for name,msg in arms.items():
@@ -114,6 +133,7 @@ def main():
         for name,arm in row["arms"].items():
             for tick in ["tick10","tick15"]:
                 arm[tick]["delta_log_odds_vs_sham"]=arm[tick]["log_odds"]-row["arms"]["sham"][tick]["log_odds"]
+    report["paired_by_task"]=[{"task":i,"arms":{name:{tick:sum(row["arms"][name][tick]["delta_log_odds_vs_sham"] for row in results if row["task"]==i)/2 for tick in ["tick10","tick15"]} for name in results[0]["arms"]}} for i in range(len(TASKS))]
     report["summary"]={name:{tick:sum(row["arms"][name][tick]["delta_log_odds_vs_sham"] for row in results)/len(results) for tick in ["tick10","tick15"]} for name in results[0]["arms"]}
     save()
 if __name__=="__main__":main()
