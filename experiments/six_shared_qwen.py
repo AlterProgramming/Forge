@@ -679,6 +679,15 @@ def main():
         emitted_sha=[hashlib.sha256(v['token'].encode()).hexdigest()[:16] for v in emissions])
     brief['windows']=[summarize(n) for n in sorted({8,32,64,96,128,256,512,len(emissions)}) if 0<n<=len(emissions)]
     (OUT/'summary.json').write_text(json.dumps(brief,indent=2))
+    import collections
+    votes=[]
+    for rec in matrix:
+        tops=[str(v[0]).strip() for v in rec["model_top"] if v]
+        votes.append(max(collections.Counter(tops).values(),default=0)/6)
+    completed=[v for v in matrix if v["offset"]==105]
+    brief.update(owner_tokens=dict(collections.Counter(str(v["owner"]) for v in emissions)),
+        mean_model_top_agreement=sum(votes)/max(1,len(votes)),
+        mean_selected_candidate_model_support=sum(sum(float(q)>0 for q in v["emitted_per_model"]) for v in completed)/max(1,len(completed)))
     print("PERIOD_RESULT",json.dumps(brief),flush=True)
 if __name__=="__main__":main()
 
