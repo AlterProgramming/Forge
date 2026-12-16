@@ -1,0 +1,197 @@
+name: Blind expression checkpoint retry
+on:
+  push:
+    branches: [research/qwen-expression-retry-20261216]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        dataset: [math500, gsm8k]
+        shard: [1, 2]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU model and original kernel dependencies
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - name: Recover pinned official MATH-500 evaluation manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16687428335/zip" > manifest.zip
+          python -m zipfile -e manifest.zip math_manifest
+          test -f math_manifest/manifest.json
+      - name: Generate baseline with original late six-model implementation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m py_compile experiments/rhythm_adaptive_modulo.py
+          python experiments/standard_math.py --check
+          python -u experiments/rhythm_adaptive_modulo.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 512 --wall-cap 1800 --manifest math_manifest --output baseline_results > baseline.log
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('baseline_results/report.json').read_text())
+          e=r['emissions']
+          lo=min(8,max(0,len(e)-2))
+          hi=min(len(e)-1,96)
+          eligible=e[lo:hi] or e[:1]
+          assert eligible
+          target=min(eligible,key=lambda x:(x['score'],x['index']))['index']
+          compact={k:r.get(k) for k in ('case_id','prompt','output','correct','finish_reason','native_ticks','layer_calls','gold')}
+          compact.update(target=target,target_policy='lowest emitted score among indices 8..95 where available, excluding last emission',emissions=e)
+          Path('baseline.json').write_text(json.dumps(compact,indent=2))
+          print('BASELINE',json.dumps({k:v for k,v in compact.items() if k!='emissions'}))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baseline-${{ matrix.dataset }}-${{ matrix.shard }}
+          path: baseline.json
+          if-no-files-found: error
+  retry:
+    needs: baseline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        dataset: [math500, gsm8k]
+        shard: [1, 2]
+        hold: [1, 2, 4]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU model and original kernel dependencies
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - name: Recover pinned official MATH-500 evaluation manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16687428335/zip" > manifest.zip
+          python -m zipfile -e manifest.zip math_manifest
+          test -f math_manifest/manifest.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: baseline-${{ matrix.dataset }}-${{ matrix.shard }}
+      - name: Add isolated expression hold to original implementation
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('experiments/rhythm_adaptive_modulo.py')
+          s=p.read_text()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1, (old,s.count(old))
+              s=s.replace(old,new,1)
+          replace('    a=pa.parse_args()', '''    pa.add_argument("--hold-index",type=int,required=True)
+              pa.add_argument("--hold-cycles",type=int,required=True)
+              a=pa.parse_args()
+              assert a.hold_index>=0 and a.hold_cycles>=0
+              holds=[]''')
+          replace('    sched=range(a.ticks_per_token*a.tokens)', '    sched=range(a.ticks_per_token*(a.tokens+a.hold_cycles))')
+          replace('            # Only ownership of the output changes;', '''            if token_index==a.hold_index:
+                      holds.append(dict(attempt=len(holds),tick=origin+done,token=chosen,score=chosen_score,pooled=row["choice"],layer_calls=sum(actual)))
+                      if len(holds)<=a.hold_cycles:
+                          readouts.append(dict(row,offset=0))
+                          continue
+                  # Only ownership of the output changes;''')
+          replace('    result.update(grade(continuation,case["gold"]))','    result.update(grade(continuation,case["gold"]))\n    result["expression_hold"]=dict(index=a.hold_index,cycles=a.hold_cycles,proposals=holds)')
+          p.write_text(s)
+          PY
+          python -m py_compile experiments/rhythm_adaptive_modulo.py
+      - name: Replay unchanged prefix and withhold expression for additional cycles
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(python -c 'import json; print(json.load(open("baseline.json"))["target"])')
+          python -u experiments/rhythm_adaptive_modulo.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 512 --wall-cap 1800 --manifest math_manifest --output retry_results --hold-index "$TARGET" --hold-cycles ${{ matrix.hold }} > retry.log
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          b=json.loads(Path('baseline.json').read_text())
+          r=json.loads(Path('retry_results/report.json').read_text())
+          h=r['expression_hold']; i=h['index']
+          be=b['emissions']; re=r['emissions']
+          prefix_match=len(re)>=i and [x['token'] for x in re[:i]]==[x['token'] for x in be[:i]]
+          proposals=h['proposals']
+          first_match=bool(proposals) and proposals[0]['token']==be[i]['token'] and proposals[0]['tick']==be[i]['tick']
+          out=dict(case_id=b['case_id'],target=i,baseline_correct=b['correct'],baseline_output=b['output'],baseline_finish=b['finish_reason'],baseline_ticks=b['native_ticks'],baseline_layer_calls=b['layer_calls'],retry_correct=r['correct'],retry_output=r['output'],retry_finish=r['finish_reason'],retry_ticks=r['native_ticks'],retry_layer_calls=r['layer_calls'],hold=h,prefix_match=prefix_match,first_proposal_match=first_match,valid=prefix_match and first_match and len(proposals)==h['cycles']+1,changed=bool(proposals) and proposals[-1]['token']!=proposals[0]['token'])
+          Path('retry_summary.json').write_text(json.dumps(out,indent=2))
+          print('EXPRESSION_RETRY_RESULT',json.dumps(out))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retry-${{ matrix.dataset }}-${{ matrix.shard }}-${{ matrix.hold }}
+          path: |
+            retry_summary.json
+            retry_results/report.json
+            retry.log
+          if-no-files-found: warn
