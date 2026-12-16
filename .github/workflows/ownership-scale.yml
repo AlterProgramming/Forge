@@ -68,6 +68,16 @@ jobs:
           python experiments/standard_math.py --check
           mkdir -p adaptive_modulo_results
           python -u experiments/six_shared_qwen.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner ${{ matrix.owner }} --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 512 --wall-cap 2150 --manifest math_manifest --output adaptive_modulo_results | tee adaptive_modulo_results/run.log
+      - name: Upload lightweight result for aggregation
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ownership-report-${{ matrix.owner }}-${{ matrix.dataset }}-${{ matrix.shard }}
+          path: |
+            adaptive_modulo_results/report.json
+            adaptive_modulo_results/summary.json
+          if-no-files-found: warn
+          retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -77,4 +87,37 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-
+  aggregate:
+    name: Aggregate ownership results
+    needs: compare
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download lightweight per-shard reports
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: ownership-report-*
+          path: ownership_reports
+          merge-multiple: false
+      - name: Fetch matrix job states
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate --jq '.jobs[] | {name: .name, conclusion: .conclusion, status: .status}' "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > matrix_jobs.ndjson
+      - name: Build Actions aggregate and CSV
+        if: always()
+        run: |
+          python experiments/summarize_ownership.py ownership_reports --expected-per-dataset 32 --jobs-file matrix_jobs.ndjson --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload aggregate files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ownership-aggregate
+          path: aggregate_results/
+          if-no-files-found: warn
+          retention-days: 30
