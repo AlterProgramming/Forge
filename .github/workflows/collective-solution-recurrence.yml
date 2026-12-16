@@ -1,0 +1,165 @@
+name: Extended collective solution recurrence
+on:
+  push:
+    branches: [research/qwen-solution-recurrence-20261216]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  extended:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        dataset: [math500]
+        shard: [1]
+        hold: [2, 4]
+        replicate: [1, 2]
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU model and original kernel dependencies
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Recover immutable source and 463365000 tick checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16522559795/zip" > handoff.zip
+          echo 'bdd3b79a2b64c74f4a7823197be44e31a07a6016c859c8f6324441f0250daad8  handoff.zip' | sha256sum -c -
+          mkdir checkpoint
+          python -m zipfile -e handoff.zip checkpoint
+          test -f checkpoint/checkpoint.pt
+      - name: Recover pinned official MATH-500 evaluation manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16687428335/zip" > manifest.zip
+          python -m zipfile -e manifest.zip math_manifest
+          test -f math_manifest/manifest.json
+      - name: Recover prior baseline and reference trajectory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17036568358/zip" > baseline.zip
+          python -m zipfile -e baseline.zip .
+          if [ "${{ matrix.hold }}" = 4 ]; then REF=17038923617; else REF=17036879640; fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$REF/zip" > reference.zip
+          mkdir reference
+          python -m zipfile -e reference.zip reference
+          test -f baseline.json
+          test -f reference/retry_results/report.json
+      - name: Add isolated expression hold to original implementation
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('experiments/rhythm_adaptive_modulo.py')
+          s=p.read_text()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1, (old,s.count(old))
+              s=s.replace(old,new,1)
+          replace('    a=pa.parse_args()', '''    pa.add_argument("--hold-index",type=int,required=True)
+              pa.add_argument("--hold-cycles",type=int,required=True)
+              a=pa.parse_args()
+              assert a.hold_index>=0 and a.hold_cycles>=0
+              holds=[]''')
+          replace('    sched=range(a.ticks_per_token*a.tokens)', '    sched=range(a.ticks_per_token*(a.tokens+a.hold_cycles))')
+          replace('            # Only ownership of the output changes;', '''            if token_index==a.hold_index:
+                          holds.append(dict(attempt=len(holds),tick=origin+done,token=chosen,score=chosen_score,pooled=row["choice"],layer_calls=sum(actual)))
+                          if len(holds)<=a.hold_cycles:
+                              readouts.append(dict(row,offset=0))
+                              continue
+                      # Only ownership of the output changes;''')
+          replace('    result.update(grade(continuation,case["gold"]))','    result.update(grade(continuation,case["gold"]))\n    result["expression_hold"]=dict(index=a.hold_index,cycles=a.hold_cycles,proposals=holds)')
+          p.write_text(s)
+          PY
+          python -m py_compile experiments/rhythm_adaptive_modulo.py
+      - name: Replay unchanged prefix and withhold expression for additional cycles
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET=$(python -c 'import json; print(json.load(open("baseline.json"))["target"])')
+          python -u experiments/rhythm_adaptive_modulo.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 1024 --wall-cap 4800 --manifest math_manifest --output retry_results --hold-index "$TARGET" --hold-cycles ${{ matrix.hold }} > retry.log
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          b=json.loads(Path('baseline.json').read_text())
+          r=json.loads(Path('retry_results/report.json').read_text())
+          h=r['expression_hold']; i=h['index']
+          be=b['emissions']; re=r['emissions']
+          prefix_match=len(re)>=i and [x['token'] for x in re[:i]]==[x['token'] for x in be[:i]]
+          proposals=h['proposals']
+          first_match=bool(proposals) and proposals[0]['token']==be[i]['token'] and proposals[0]['tick']==be[i]['tick']
+          out=dict(case_id=b['case_id'],target=i,baseline_correct=b['correct'],baseline_output=b['output'],baseline_finish=b['finish_reason'],baseline_ticks=b['native_ticks'],baseline_layer_calls=b['layer_calls'],retry_correct=r['correct'],retry_output=r['output'],retry_finish=r['finish_reason'],retry_ticks=r['native_ticks'],retry_layer_calls=r['layer_calls'],hold=h,prefix_match=prefix_match,first_proposal_match=first_match,valid=prefix_match and first_match and len(proposals)==h['cycles']+1,changed=bool(proposals) and proposals[-1]['token']!=proposals[0]['token'])
+          Path('retry_summary.json').write_text(json.dumps(out,indent=2))
+          print('EXPRESSION_RETRY_RESULT',json.dumps(out))
+          PY
+      - name: Measure recurrence and replay fidelity
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          p=Path('retry_results/report.json')
+          if not p.exists(): raise SystemExit('No trajectory report')
+          r=json.loads(p.read_text())
+          old=json.loads(Path('reference/retry_results/report.json').read_text())
+          a,b=old['emissions'],r['emissions']
+          n=0
+          for x,y in zip(a,b):
+              if (x['token'],x['tick'])!=(y['token'],y['tick']): break
+              n+=1
+          pattern=re.compile(r'\\(?:d?frac|tfrac)\s*\{\s*11\s*\}\s*\{\s*2\s*\}|(?<!\d)11\s*/\s*2(?!\d)|(?<![\d.])5\.5(?!\d)')
+          text=''; events=[];seen=0
+          for e in b:
+              text+=e['token']
+              hits=list(pattern.finditer(text))
+              if len(hits)>seen:
+                  for m in hits[seen:]:
+                      events.append(dict(tick=e['tick'],index=e['index'],expression=m.group(),context=text[max(0,m.start()-90):m.end()]))
+                  seen=len(hits)
+          blocks=[]
+          for start in range(0,r['native_ticks'],10500):
+              end=min(start+10500,r['native_ticks'])
+              k=sum(start<x['tick']<=end for x in events)
+              blocks.append(dict(start=start,end=end,count=k,per_10000_ticks=k*10000/max(1,end-start)))
+          summary=dict(case_id=r['case_id'],reference_tokens=len(a),matched_prefix_tokens=n,reference_ticks=old['native_ticks'],exact_emitted_prefix=n==len(a),ticks=r['native_ticks'],finish=r['finish_reason'],occurrences=events,intervals=[y['tick']-x['tick'] for x,y in zip(events,events[1:])],blocks=blocks)
+          Path('recurrence_summary.json').write_text(json.dumps(summary,indent=2))
+          print('RECURRENCE_RESULT',json.dumps(summary),flush=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recurrence-hold-${{ matrix.hold }}-rep-${{ matrix.replicate }}
+          path: |
+            recurrence_summary.json
+            retry_summary.json
+            retry_results/report.json
+            retry_results/token_matrix.csv
+            retry_results/final.pt
+          if-no-files-found: warn
