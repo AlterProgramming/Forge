@@ -157,11 +157,11 @@ jobs:
               holds=[]''')
           replace('    sched=range(a.ticks_per_token*a.tokens)', '    sched=range(a.ticks_per_token*(a.tokens+a.hold_cycles))')
           replace('            # Only ownership of the output changes;', '''            if token_index==a.hold_index:
-                      holds.append(dict(attempt=len(holds),tick=origin+done,token=chosen,score=chosen_score,pooled=row["choice"],layer_calls=sum(actual)))
-                      if len(holds)<=a.hold_cycles:
-                          readouts.append(dict(row,offset=0))
-                          continue
-                  # Only ownership of the output changes;''')
+                          holds.append(dict(attempt=len(holds),tick=origin+done,token=chosen,score=chosen_score,pooled=row["choice"],layer_calls=sum(actual)))
+                          if len(holds)<=a.hold_cycles:
+                              readouts.append(dict(row,offset=0))
+                              continue
+                      # Only ownership of the output changes;''')
           replace('    result.update(grade(continuation,case["gold"]))','    result.update(grade(continuation,case["gold"]))\n    result["expression_hold"]=dict(index=a.hold_index,cycles=a.hold_cycles,proposals=holds)')
           p.write_text(s)
           PY
