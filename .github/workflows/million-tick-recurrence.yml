@@ -83,57 +83,22 @@ jobs:
               global s
               assert s.count(old)==1, (old,s.count(old))
               s=s.replace(old,new,1)
-          replace('    a=pa.parse_args()', '''    pa.add_argument("--hold-index",type=int,required=True)
-              pa.add_argument("--hold-cycles",type=int,required=True)
-              a=pa.parse_args()
-              assert a.hold_index>=0 and a.hold_cycles>=0
-              holds=[]
-              pa2=None''')
-          replace('    sched=range(a.ticks_per_token*a.tokens)', '    sched=range(a.ticks_per_token*(a.tokens+a.hold_cycles))')
-          replace('            # Only ownership of the output changes;', '''            if token_index==a.hold_index:
-                          holds.append(dict(attempt=len(holds),tick=origin+done,token=chosen,score=chosen_score,pooled=row["choice"],layer_calls=sum(actual)))
-                          if len(holds)<=a.hold_cycles:
-                              readouts.append(dict(row,offset=0))
-                              continue
-                      # Only ownership of the output changes;''')
-          replace('    result.update(grade(continuation,case["gold"]))','    result.update(grade(continuation,case["gold"]))\n    result["expression_hold"]=dict(index=a.hold_index,cycles=a.hold_cycles,proposals=holds)')
-          # Retain the recurrence/generator/communication law; remove unused observations
-          # and repeated large report serialization. Adaptive observations stay 35/70/105.
-          replace('    offsets=[0,7,21,35] if a.ticks_per_token==35 else [0,7,21,35,70,105]', '    offsets=[0,35,70,105]')
-          replace('    sched=range(a.ticks_per_token*(a.tokens+a.hold_cycles))', '    sched=range(1000020)')
-          replace('    snapshots=[]', '''    snapshots=[]
-              import os
-              reconstruct=os.environ.get("RECURRENCE_MODE")=="reconstructed"
-              ref=json.loads(Path("reference/retry_results/report.json").read_text())
-              forced=ref["emissions"] if reconstruct else []
-              trace_path=OUT/"cycle_trace.jsonl"
-              trace_path.write_text("")
-              trace_count=0
-              eos_holds=0''')
-          replace('            snapshots.append(dict(tick=tick,offset=offset,token_index=index,expression=continuation,\n                    terminal_states=[r.s[:,-1:].clone() for r in rings]))', '            pass  # no diagnostic snapshots in the live loop')
-          replace('            readouts.append(row);save_raw(row)', '            readouts.append(row);readouts[:]=readouts[-12:]')
-          replace('            readouts.append(base);save_raw(base)', '            readouts.append(base);readouts[:]=readouts[-12:]')
-          replace('            # Only ownership of the output changes;', '''            natural=chosen
-                      natural_score=chosen_score
-                      force_now=token_index<len(forced) and len(holds)>=a.hold_cycles+1 if token_index==a.hold_index else token_index<len(forced)
-                      if force_now:
-                          chosen=forced[token_index]["token"]
-                          chosen_score=row["model_candidates"][owner].get(chosen,0.) if owner is not None else row["pooled_candidates"].get(chosen,0.)
-                      with trace_path.open("a") as f:
-                          f.write(json.dumps(dict(tick=origin+done,index=token_index,natural=natural,natural_score=natural_score,chosen=chosen,forced=force_now,models=[m["top"] for m in row["models"]],pooled=row["top"],lexical=row["lexical"]),allow_nan=False)+"\\n")
-                      trace_count+=1
-                      if trace_count%100==0:
-                          print("RECURRENCE_PROGRESS",json.dumps(dict(ticks=done,cycles=trace_count,emitted=len(emissions),eos_holds=eos_holds,seconds=time.perf_counter()-start)),flush=True)
-                      if chosen==EOS:
-                          eos_holds+=1
-                          readouts.append(dict(row,offset=0))
-                          continue
-                      # Only ownership of the output changes;''')
-          replace('            print("TOKEN_MATRIX_ROW",json.dumps(dict(index=token_index,token=chosen,observations=matrix[-len(offsets):]),allow_nan=False),flush=True)', '            matrix[:]=[]')
-          replace('            if token_index%16==0:save()', '            if token_index%512==0:save()')
-          replace('            if token_index==a.tokens:finished="length";save();break', '            if token_index==a.tokens:finished="length";save();break')
-          replace('    save()\n    import csv', '    if finished=="running":finished="tick_budget"\n    save()\n    import csv')
-          replace('    result["terminated"]=finished=="eos"', '    result["terminated"]=finished=="eos"\n    result["eos_holds"]=eos_holds\n    result["reconstructed_prefix_tokens"]=len(forced)\n    result["observed_cycles"]=trace_count')
+          replace("    a=pa.parse_args()", "    pa.add_argument(\"--hold-index\",type=int,required=True)\n    pa.add_argument(\"--hold-cycles\",type=int,required=True)\n    a=pa.parse_args()\n    assert a.hold_index>=0 and a.hold_cycles>=0\n    holds=[]")
+          replace("    sched=range(a.ticks_per_token*a.tokens)", "    sched=range(1000020)")
+          replace("    snapshots=[]", "    snapshots=[]\n    import os\n    reconstruct=os.environ.get(\"RECURRENCE_MODE\")==\"reconstructed\"\n    ref=json.loads(Path(\"reference/retry_results/report.json\").read_text())\n    forced=ref[\"emissions\"] if reconstruct else []\n    trace_path=OUT/\"cycle_trace.jsonl\"\n    trace_path.write_text(\"\")\n    trace_count=0\n    eos_holds=0\n    observation_seconds=0.\n    bind_seconds=0.")
+          replace("        snapshots.append(dict(tick=tick,offset=offset,token_index=index,expression=continuation,\n                    terminal_states=[r.s[:,-1:].clone() for r in rings]))", "        pass # diagnostic snapshots disabled; live state is unchanged")
+          replace("            row,current=observe(rings,baseline)", "            obs_start=time.perf_counter()\n            row,current=observe(rings,baseline)\n            observation_seconds+=time.perf_counter()-obs_start")
+          replace("            readouts.append(row);save_raw(row)", "            readouts.append(row);readouts[:]=readouts[-12:]")
+          replace("            readouts.append(base);save_raw(base)", "            readouts.append(base);readouts[:]=readouts[-12:]")
+          replace("            # Only ownership of the output changes; recurrent computation, context\n            # binding, and the existing common-token filter remain identical.\n            window=readouts[-len(offsets):]\n            assert [v[\"offset\"] for v in window]==offsets\n            for v in window:\n                p=v[\"pooled_candidates\"]\n                already=sum(prob for k,prob in p.items() if k.strip().lower()==\"already\")\n                rec=dict(token_index=token_index,offset=v[\"offset\"],absolute_tick=v[\"tick\"],\n                    winner=v[\"choice\"],winner_score=v[\"score\"],emitted_candidate=chosen,\n                    emitted_score=p.get(chosen,0.),emitted_rank=next((j+1 for j,(k,_) in enumerate(sorted(p.items(),key=lambda q:(-q[1],q[0]))) if k==chosen),None),\n                    already_score=already,already_per_model=[sum(prob for k,prob in mp.items() if k.strip().lower()==\"already\") for mp in v[\"model_candidates\"]],\n                    emitted_per_model=[mp.get(chosen,0.) for mp in v[\"model_candidates\"]],\n                    model_top=[m[\"top\"][0] for m in v[\"models\"]],pooled_top=v[\"top\"],\n                    entropy=[m[\"entropy\"] for m in v[\"models\"]])\n                matrix.append(rec)\n", "            natural=chosen\n            natural_score=chosen_score\n            held=False\n            if token_index==a.hold_index and len(holds)<a.hold_cycles+1:\n                holds.append(dict(attempt=len(holds),tick=origin+done,token=chosen,score=chosen_score,pooled=row[\"choice\"],layer_calls=sum(actual)))\n                held=len(holds)<=a.hold_cycles\n            force_now=not held and token_index<len(forced)\n            if force_now:\n                chosen=forced[token_index][\"token\"]\n                chosen_score=(row[\"pooled_candidates\"] if owner is None else row[\"model_candidates\"][owner]).get(chosen,0.)\n            eos=not held and chosen==EOS\n            if eos:eos_holds+=1\n            trace_count+=1\n            with trace_path.open(\"a\") as f:\n                f.write(json.dumps(dict(tick=origin+done,index=token_index,natural=natural,natural_score=natural_score,chosen=None if held or eos else chosen,forced=force_now,held=held,eos=eos,models=[m[\"top\"] for m in row[\"models\"]],pooled=row[\"top\"],lexical=row[\"lexical\"]),allow_nan=False)+\"\\n\")\n            if trace_count%100==0:\n                print(\"RECURRENCE_PROGRESS\",json.dumps(dict(ticks=done,cycles=trace_count,emitted=len(emissions),eos_holds=eos_holds,seconds=time.perf_counter()-start,ticks_per_second=done/max(time.perf_counter()-start,1e-9),observation_seconds=observation_seconds,bind_seconds=bind_seconds)),flush=True)\n            if held or eos:\n                if trace_count%1000==0:save()\n                continue\n")
+          replace("            print(\"TOKEN_MATRIX_ROW\",json.dumps(dict(index=token_index,token=chosen,observations=matrix[-len(offsets):]),allow_nan=False),flush=True)\n            if chosen==EOS and a.context==\"free\":finished=\"eos\";save();break", "            # Compact cycle trace already recorded.")
+          replace("                for r in rings:rebind_one(r,continuation)", "                bind_start=time.perf_counter()\n                for r in rings:rebind_one(r,continuation)\n                bind_seconds+=time.perf_counter()-bind_start")
+          replace("            base,baseline=observe(rings)\n            if adaptive:anchor=local_reference();previous=baseline", "            obs_start=time.perf_counter()\n            base,baseline=observe(rings)\n            if adaptive:anchor=local_reference();previous=baseline\n            observation_seconds+=time.perf_counter()-obs_start")
+          replace("            if token_index%16==0:save()", "            if trace_count%1000==0:save()")
+          replace("    save()\n    import csv", "    if finished==\"running\":finished=\"tick_budget\"\n    save()\n    import csv")
+          replace("                    probe_seconds=probe_seconds,probe_count=probe_count,gold=task[\"gold\"],candidate_count=len(task[\"candidates\"]),", "                    probe_seconds=probe_seconds,probe_count=probe_count,gold=task[\"gold\"],candidate_count=len(task[\"candidates\"]),\n                    observation_seconds=observation_seconds,bind_seconds=bind_seconds,eos_holds=eos_holds,observed_cycles=trace_count,reconstructed_prefix_tokens=len(forced),expression_hold=dict(index=a.hold_index,cycles=a.hold_cycles,proposals=holds),")
+          replace("        print(\"MATRIX_STATUS\",json.dumps({k:v for k,v in result.items() if k not in (\"readouts\",\"causal_probes\",\"cache_checks\",\"feedback_rms\",\"matrix\",\"emissions\")},allow_nan=False),flush=True)", "        print(\"MATRIX_STATUS\",json.dumps({k:result[k] for k in (\"native_ticks\",\"finish_reason\",\"seconds\",\"layer_calls\",\"emitted_tokens\",\"observed_cycles\",\"eos_holds\",\"observation_seconds\",\"bind_seconds\")},allow_nan=False),flush=True)")
+          replace("    print(\"ADAPTIVE_MODULO_RESULT\",json.dumps({k:v for k,v in result.items() if k not in (\"readouts\",\"matrix\",\"causal_probes\",\"feedback_rms\",\"rhythm_log\",\"impact_log\")},allow_nan=False),flush=True)", "    print(\"ADAPTIVE_MODULO_RESULT\",json.dumps({k:result[k] for k in (\"native_ticks\",\"finish_reason\",\"seconds\",\"layer_calls\",\"emitted_tokens\",\"observed_cycles\",\"eos_holds\",\"observation_seconds\",\"bind_seconds\")},allow_nan=False),flush=True)")
           p.write_text(s)
           PY
           python -m py_compile experiments/rhythm_adaptive_modulo.py
@@ -144,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           TARGET=$(python -c 'import json; print(json.load(open("baseline.json"))["target"])')
-          python -u experiments/rhythm_adaptive_modulo.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 10000 --wall-cap 19800 --manifest math_manifest --output retry_results --hold-index "$TARGET" --hold-cycles ${{ matrix.hold }} > >(tee retry.log)
+          python -u experiments/rhythm_adaptive_modulo.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 10000 --wall-cap 19800 --manifest math_manifest --output retry_results --hold-index "$TARGET" --hold-cycles ${{ matrix.hold }} | tee retry.log
           python - <<'PY'
           import json
           from pathlib import Path
@@ -175,22 +140,35 @@ jobs:
               if (x['token'],x['tick'])!=(y['token'],y['tick']): break
               n+=1
           pattern=re.compile(r'\\(?:d?frac|tfrac)\s*\{\s*11\s*\}\s*\{\s*2\s*\}|(?<!\d)11\s*/\s*2(?!\d)|(?<![\d.])5\.5(?!\d)')
-          text=''; events=[];seen=0
-          for e in b:
-              text+=e['token']
-              hits=list(pattern.finditer(text))
-              if len(hits)>seen:
-                  for m in hits[seen:]:
-                      events.append(dict(tick=e['tick'],index=e['index'],expression=m.group(),context=text[max(0,m.start()-90):m.end()]))
-                  seen=len(hits)
+          from bisect import bisect_left
+          ends=[]; chunks=[]; pos=0
+          for em in b:
+              chunks.append(em['token']); pos+=len(em['token']); ends.append(pos)
+          text=''.join(chunks)
+          forced_n=r.get('reconstructed_prefix_tokens',0)
+          events=[]
+          for m in pattern.finditer(text):
+              ix=bisect_left(ends,m.end())
+              first_ix=bisect_left(ends,m.start()+1)
+              em=b[ix]
+              events.append(dict(tick=em['tick'],index=em['index'],expression=m.group(),forced=first_ix<forced_n,context=text[max(0,m.start()-90):m.end()]))
+          natural=[x for x in events if not x['forced']]
+          intervals=[y['tick']-x['tick'] for x,y in zip(natural,natural[1:])]
+          phase_start=b[forced_n-1]['tick'] if forced_n and len(b)>=forced_n else (r['native_ticks'] if forced_n else 0)
           blocks=[]
-          for start in range(0,r['native_ticks'],10500):
-              end=min(start+10500,r['native_ticks'])
-              k=sum(start<x['tick']<=end for x in events)
-              blocks.append(dict(start=start,end=end,count=k,per_10000_ticks=k*10000/max(1,end-start)))
-          summary=dict(mode=r.get('reconstructed_prefix_tokens',0),eos_holds=r.get('eos_holds'),observed_cycles=r.get('observed_cycles'),case_id=r['case_id'],reference_tokens=len(a),matched_prefix_tokens=n,reference_ticks=old['native_ticks'],exact_emitted_prefix=n==len(a),ticks=r['native_ticks'],finish=r['finish_reason'],occurrences=events,intervals=[y['tick']-x['tick'] for x,y in zip(events,events[1:])],blocks=blocks)
+          for start in range(phase_start,r['native_ticks'],50000):
+              end=min(start+50000,r['native_ticks'])
+              hits=[x['tick'] for x in natural if start<x['tick']<=end]
+              gaps=[y-x for x,y in zip(hits,hits[1:])]
+              blocks.append(dict(start=start,end=end,count=len(hits),mean_within_window_interval=sum(gaps)/len(gaps) if gaps else None,per_10000_ticks=len(hits)*10000/max(1,end-start)))
+          summary=dict(mode='reconstructed' if forced_n else 'free',forced_prefix_tokens=forced_n,eos_holds=r.get('eos_holds'),observed_cycles=r.get('observed_cycles'),case_id=r['case_id'],reference_tokens=len(a),matched_prefix_tokens=n,reference_ticks=old['native_ticks'],exact_emitted_prefix=n==len(a),ticks=r['native_ticks'],finish=r['finish_reason'],seconds=r['seconds'],ticks_per_second=r['native_ticks']/max(r['seconds'],1e-9),observation_seconds=r.get('observation_seconds'),bind_seconds=r.get('bind_seconds'),occurrences=events,natural_occurrences=len(natural),intervals=intervals,mean_recurrence_ticks=sum(intervals)/len(intervals) if intervals else None,blocks=blocks)
           Path('recurrence_summary.json').write_text(json.dumps(summary,indent=2))
           print('RECURRENCE_RESULT',json.dumps(summary),flush=True)
+          import os
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
+              f.write('## Collective recurrence\n\n| Metric | Value |\n|---|---|\n')
+              for k in ('mode','ticks','finish','ticks_per_second','natural_occurrences','mean_recurrence_ticks','eos_holds','exact_emitted_prefix'):
+                  f.write(f'| {k} | {summary[k]} |\n')
           PY
       - uses: actions/upload-artifact@v4
         if: always()
