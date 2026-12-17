@@ -17,7 +17,7 @@ jobs:
         dataset: [math500]
         shard: [1]
         hold: [4]
-        replicate: [free, reconstructed]
+        replicate: [free]
     env:
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
@@ -102,81 +102,87 @@ jobs:
           p.write_text(s)
           PY
           python -m py_compile experiments/rhythm_adaptive_modulo.py
-      - name: Run persistent six-region trajectory
+      - name: Prepare open-ended six-region writing mode
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('experiments/rhythm_adaptive_modulo.py')
+          s=p.read_text()
+          def replace(old,new):
+              global s
+              assert s.count(old)==1, (old,s.count(old))
+              s=s.replace(old,new,1)
+          replace("    pa.add_argument(\"--hold-cycles\",type=int,required=True)", "    pa.add_argument(\"--hold-cycles\",type=int,required=True)\n    pa.add_argument(\"--prompt-file\",default=None)")
+          replace("    prompt=case[\"problem\"]+SUFFIX", "    prompt=case[\"problem\"]+SUFFIX\n    if a.prompt_file:\n        prompt=\"Continue this passage naturally in its existing voice. Keep writing beyond the supplied text; do not repeat it.\\n\\n\"+Path(a.prompt_file).read_text().strip()+\"\\n\\nContinue:\")
+          replace("    task={\"gold\":case[\"gold\"],\"candidates\":[]};ACTIVE_FRAGMENTS=[\"pi\",\"^\",\"/\"]", "    task={\"gold\":case[\"gold\"],\"candidates\":[]};ACTIVE_FRAGMENTS=[\"pi\",\"^\",\"/\"]\n    if a.prompt_file:\n        case[\"gold\"]=None\n        task={\"gold\":None,\"candidates\":[]}\n        ACTIVE_FRAGMENTS=[]")
+          replace("    eos_holds=0", "    eos_holds=0\n    eos_blocked=0")
+          replace("            natural=chosen\n            natural_score=chosen_score\n            held=False", "            natural=chosen\n            natural_score=chosen_score\n            eos_blocked_this_cycle=False\n            if a.prompt_file:\n                source=row[\"pooled_candidates\"] if owner is None else row[\"model_candidates\"][owner]\n                non_eos={k:v for k,v in source.items() if k!=EOS}\n                if not non_eos: raise RuntimeError(\"EOS removal left no candidate token\")\n                chosen,chosen_score=pick(non_eos)[:2]\n                eos_blocked_this_cycle=(natural==EOS)\n                eos_blocked+=int(eos_blocked_this_cycle)\n            held=False")
+          replace("eos=eos,models=", "eos=eos,eos_blocked=eos_blocked_this_cycle,models=")
+          replace("eos_holds=eos_holds,observed_cycles=trace_count", "eos_holds=eos_holds,eos_blocked_cycles=eos_blocked,observed_cycles=trace_count")
+          replace("for r in rings:rebind_one(r,continuation)", "for r in rings:rebind_one(r,(prompt+\"\\n\\n\")+continuation if a.prompt_file else continuation)")
+          replace("    result.update(grade(continuation,case[\"gold\"]))", "    if a.prompt_file: result.update(dict(correct=None,grade_status=\"creative_writing_not_graded\"))\n    else: result.update(grade(continuation,case[\"gold\"]))")
+          p.write_text(s)
+          PY
+          python -m py_compile experiments/rhythm_adaptive_modulo.py
+      - name: Continue Path of abyss with the six-region ensemble
         env:
-          RECURRENCE_MODE: ${{ matrix.replicate }}
+          RECURRENCE_MODE: free
         shell: bash
         run: |
           set -euo pipefail
-          TARGET=$(python -c 'import json; print(json.load(open("baseline.json"))["target"])')
-          python -u experiments/rhythm_adaptive_modulo.py --shard ${{ matrix.shard }} --dataset ${{ matrix.dataset }} --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 10000 --wall-cap 19800 --manifest math_manifest --output retry_results --hold-index "$TARGET" --hold-cycles ${{ matrix.hold }} | tee retry.log
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          b=json.loads(Path('baseline.json').read_text())
-          r=json.loads(Path('retry_results/report.json').read_text())
-          h=r['expression_hold']; i=h['index']
-          be=b['emissions']; re=r['emissions']
-          prefix_match=len(re)>=i and [x['token'] for x in re[:i]]==[x['token'] for x in be[:i]]
-          proposals=h['proposals']
-          first_match=bool(proposals) and proposals[0]['token']==be[i]['token'] and proposals[0]['tick']==be[i]['tick']
-          out=dict(case_id=b['case_id'],target=i,baseline_correct=b['correct'],baseline_output=b['output'],baseline_finish=b['finish_reason'],baseline_ticks=b['native_ticks'],baseline_layer_calls=b['layer_calls'],retry_correct=r['correct'],retry_output=r['output'],retry_finish=r['finish_reason'],retry_ticks=r['native_ticks'],retry_layer_calls=r['layer_calls'],hold=h,prefix_match=prefix_match,first_proposal_match=first_match,valid=prefix_match and first_match and len(proposals)==h['cycles']+1,changed=bool(proposals) and proposals[-1]['token']!=proposals[0]['token'])
-          Path('retry_summary.json').write_text(json.dumps(out,indent=2))
-          print('EXPRESSION_RETRY_RESULT',json.dumps(out))
-          PY
-      - name: Measure recurrence and replay fidelity
+          cat > abyss_prompt.txt <<'EOF'
+          Path of abyss
+
+          You are not wrong i assure you
+
+          But you are not right either..
+
+          Like an animal giving up consciousness for the primitive.
+
+          You are not wrong. 
+
+          But you are definitely not right.
+
+          I wish for the old not to be lost. I am simply moving through the memories on a rhythm.
+
+          A different one will access another.
+
+          Fear not.
+          EOF
+          python -u experiments/rhythm_adaptive_modulo.py --shard 1 --dataset math500 --owner pooled --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 10000 --wall-cap 19800 --manifest math_manifest --output retry_results --hold-index 10000000 --hold-cycles 0 --prompt-file abyss_prompt.txt | tee retry.log
+      - name: Publish aggregate writing results
         if: always()
         run: |
           python - <<'PY'
-          import json,re
+          import html,json,os
           from pathlib import Path
           p=Path('retry_results/report.json')
-          if not p.exists(): raise SystemExit('No trajectory report')
+          if not p.exists():
+              raise SystemExit('No trajectory report was produced')
           r=json.loads(p.read_text())
-          old=json.loads(Path('reference/retry_results/report.json').read_text())
-          a,b=old['emissions'],r['emissions']
-          n=0
-          for x,y in zip(a,b):
-              if (x['token'],x['tick'])!=(y['token'],y['tick']): break
-              n+=1
-          pattern=re.compile(r'\\(?:d?frac|tfrac)\s*\{\s*11\s*\}\s*\{\s*2\s*\}|(?<!\d)11\s*/\s*2(?!\d)|(?<![\d.])5\.5(?!\d)')
-          from bisect import bisect_left
-          ends=[]; chunks=[]; pos=0
-          for em in b:
-              chunks.append(em['token']); pos+=len(em['token']); ends.append(pos)
-          text=''.join(chunks)
-          forced_n=r.get('reconstructed_prefix_tokens',0)
-          events=[]
-          for m in pattern.finditer(text):
-              ix=bisect_left(ends,m.end())
-              first_ix=bisect_left(ends,m.start()+1)
-              em=b[ix]
-              events.append(dict(tick=em['tick'],index=em['index'],expression=m.group(),forced=first_ix<forced_n,context=text[max(0,m.start()-90):m.end()]))
-          natural=[x for x in events if not x['forced']]
-          intervals=[y['tick']-x['tick'] for x,y in zip(natural,natural[1:])]
-          phase_start=b[forced_n-1]['tick'] if forced_n and len(b)>=forced_n else (r['native_ticks'] if forced_n else 0)
-          blocks=[]
-          for start in range(phase_start,r['native_ticks'],50000):
-              end=min(start+50000,r['native_ticks'])
-              hits=[x['tick'] for x in natural if start<x['tick']<=end]
-              gaps=[y-x for x,y in zip(hits,hits[1:])]
-              blocks.append(dict(start=start,end=end,count=len(hits),mean_within_window_interval=sum(gaps)/len(gaps) if gaps else None,per_10000_ticks=len(hits)*10000/max(1,end-start)))
-          summary=dict(mode='reconstructed' if forced_n else 'free',forced_prefix_tokens=forced_n,eos_holds=r.get('eos_holds'),observed_cycles=r.get('observed_cycles'),case_id=r['case_id'],reference_tokens=len(a),matched_prefix_tokens=n,reference_ticks=old['native_ticks'],exact_emitted_prefix=n==len(a),ticks=r['native_ticks'],finish=r['finish_reason'],seconds=r['seconds'],ticks_per_second=r['native_ticks']/max(r['seconds'],1e-9),observation_seconds=r.get('observation_seconds'),bind_seconds=r.get('bind_seconds'),occurrences=events,natural_occurrences=len(natural),intervals=intervals,mean_recurrence_ticks=sum(intervals)/len(intervals) if intervals else None,blocks=blocks)
-          Path('recurrence_summary.json').write_text(json.dumps(summary,indent=2))
-          print('RECURRENCE_RESULT',json.dumps(summary),flush=True)
-          import os
+          output=r.get('output','')
+          summary={k:r.get(k) for k in ('native_ticks','finish_reason','seconds','layer_calls','emitted_tokens','observed_cycles','eos_holds','eos_blocked_cycles','grade_status')}
+          summary.update(selector='six-region pooled ensemble',characters=len(output),words=len(output.split()),line_count=len(output.splitlines()))
+          Path('writing_summary.json').write_text(json.dumps(dict(**summary,output=output),indent=2))
+          print('PATH_OF_ABYSS_RESULT',json.dumps(summary,allow_nan=False),flush=True)
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:
-              f.write('## Collective recurrence\n\n| Metric | Value |\n|---|---|\n')
-              for k in ('mode','ticks','finish','ticks_per_second','natural_occurrences','mean_recurrence_ticks','eos_holds','exact_emitted_prefix'):
-                  f.write(f'| {k} | {summary[k]} |\n')
+              f.write('# Path of abyss — six-region writing run\n\n')
+              f.write('| Measure | Result |\n|---|---:|\n')
+              for k,v in summary.items():
+                  f.write(f'| {k.replace("_"," ")} | {v} |\n')
+              f.write('\n## Generated continuation\n\n<pre>')
+              f.write(html.escape(output))
+              f.write('</pre>\n')
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: recurrence-hold-${{ matrix.hold }}-rep-${{ matrix.replicate }}
+          name: path-of-abyss-six-region-writing
           path: |
-            recurrence_summary.json
-            retry_summary.json
+            writing_summary.json
+            abyss_prompt.txt
+            retry.log
             retry_results/report.json
             retry_results/cycle_trace.jsonl
             retry_results/final.pt
