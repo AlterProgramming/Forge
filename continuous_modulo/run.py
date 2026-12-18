@@ -49,7 +49,7 @@ class Lifetime:
         self.inactive=np.ones((105,6),np.float32)
         assert self.st['clock']==105*q['step'] and max(self.st['cooldown'])<=self.st['clock']
 
-    def advance(self,x,blocks,switch_to=None,capture=False):
+    def advance(self,x,blocks,switch_to=None,capture=False,switch_at=11,regional=None):
         st=self.st
         # A boundary takes a read-only reference copy. All recurrent variables carry.
         anchor=st['s'].reshape(6,4).copy()
@@ -58,7 +58,7 @@ class Lifetime:
             a=forward(x,st['s'],st['h'].reshape(48),st['hist'],st['age'],st['avg'],st['clock'],
                       st['last'].reshape(6,12),True,st['net'],*self.args,True,np.zeros(4,np.float32),
                       self.inactive,self.inactive,st['cooldown'],-1.,False,st['special_memory'],
-                      st['special_mailbox'],anchor,self.mode,switch_to)
+                      st['special_mailbox'],anchor,self.mode,switch_to,switch_at,regional)
             assert not a[9][[2,3,7,8,9]].any() and a[13][10].all() and not a[13][11].any()
             assert np.array_equal(a[13][8][32].ravel(),st['s'].ravel())
             for i,k in enumerate(('s','h','hist','age','avg','last','net')):
