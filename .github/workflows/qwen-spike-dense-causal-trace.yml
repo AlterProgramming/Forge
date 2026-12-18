@@ -1,0 +1,252 @@
+name: Frozen Qwen dense spike and causal resets
+on:
+  push:
+    branches: [research/qwen-spike-dense-causal-trace-20261217]
+    paths: [.github/workflows/qwen-spike-dense-causal-trace.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cpu-trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      OMP_NUM_THREADS: 4
+      MKL_NUM_THREADS: 4
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned CPU runtime
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 safetensors
+      - name: Verify original spike artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16791406149/zip" > original.zip
+          echo 'd22e4921e40920c8ea25ee81edffaee3683167a171b31b4c98f5b5efdc819b06  original.zip' | sha256sum -c -
+          python -m zipfile -e original.zip original
+      - name: Replay original spike and trace paired resets
+        shell: bash
+        run: |
+          cat > dense_spike_trace.py <<'PY'
+          import json, math, time, os
+          import torch
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          torch.set_num_threads(4)
+          torch.manual_seed(42)
+          threshold=.01
+          pulse=.20
+          active_ticks=128
+          total_ticks=192
+          cooldown=4
+          name="Qwen/Qwen3-0.6B"
+          model=AutoModelForCausalLM.from_pretrained(name,revision="c1899de289a04d12100db370d81485cdf75e47ca",torch_dtype=torch.float32,attn_implementation="eager").eval().requires_grad_(False)
+          tok=AutoTokenizer.from_pretrained(name,revision="c1899de289a04d12100db370d81485cdf75e47ca")
+          def enc(s): return tok(s,add_special_tokens=False).input_ids
+          def one(s):
+              ids=enc(str(s))
+              assert len(ids)==1,(s,ids)
+              return ids
+          def prompt(a,b): return enc("A = ")+one(a)+enc("\nB = ")+one(b)+enc("\nA + B =")
+          pairs=[(a,b) for a in (1,2,3,4) for b in (1,2)]+[(a,b) for a in (1,2,3,4) for b in (3,4)]
+          N=len(pairs)
+          # Wrong donor is a matched permutation of the same digit set.
+          wrong=[((a+1)%4+1,b) for a,b in pairs]
+          ids=torch.tensor([prompt(a,"?") for a,b in pairs+wrong]+[prompt("?",b) for a,b in pairs+pairs])
+          oracle_ids=torch.tensor([prompt(a,b) for a,b in pairs])
+          digits={str(i): sorted(set(enc(str(i))[-1:] + enc(" "+str(i))[-1:])) for i in range(1,9)}
+          def digitmass(p,d): return float(p[digits[str(d)]].sum())
+          def score(p,truth,alternative):
+              v=digitmass(p,truth);w=digitmass(p,alternative)
+              return dict(prob=v,wrong_prob=w,log_margin=math.log(max(v,1e-30))-math.log(max(w,1e-30)),top_digit=max(digits,key=lambda d:digitmass(p,d)))
+          @torch.inference_mode()
+          def main():
+              t0=time.perf_counter()
+              core=model.model
+              layer=core.layers[14]
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float()
+              h=h.reshape(2,2*N,h.shape[-2],h.shape[-1])
+              B,T,D=h.shape[1:]
+              pos=torch.arange(T).unsqueeze(0).expand(2*B,-1)
+              mask=torch.full((2*B,1,T,T),float("-inf")).triu(1)
+              pe=core.rotary_emb(h.reshape(2*B,T,D),pos)
+              target=h.square().mean().sqrt()
+              def norm(x): return x*target/x.square().mean(dim=(-2,-1),keepdim=True).sqrt().clamp_min(1e-12)
+              h=norm(h)
+              def apply(x):
+                  y=layer(x.reshape(2*B,T,D),attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm((y[0] if isinstance(y,tuple) else y).reshape(2,B,T,D))
+              def read(x):
+                  def inject(mod,args,kwargs):
+                      v=x.reshape(2*B,T,D)
+                      if args:return (v,*args[1:]),kwargs
+                      return args,{**kwargs,"hidden_states":v}
+                  hook=layer.register_forward_pre_hook(inject,with_kwargs=True)
+                  try: return model(ids,use_cache=False,logits_to_keep=1).logits[:,-1,:].float().softmax(-1).reshape(2,B,-1)
+                  finally:hook.remove()
+              oracle=model(oracle_ids,use_cache=False,logits_to_keep=1).logits[:,-1,:].float().softmax(-1)
+              oracle_rows=[score(oracle[i],a+b,wrong[i][0]+b) for i,(a,b) in enumerate(pairs)]
+              print("ORACLE",json.dumps(oracle_rows),flush=True)
+              from pathlib import Path
+              from statistics import mean
+              old=json.loads(Path("original/adaptive_report.json").read_text())
+              assert old["revision"]==model.config._commit_hash
+              assert old["pairs"]==[list(x) for x in pairs]
+              events=torch.tensor(old["arms"]["adaptive"]["events"],dtype=torch.bool).T
+              idx=pairs.index((2,1)); assert idx==2
+              mode="dense_sender_receiver_trace"
+              original=next(x for x in old["arms"]["adaptive"]["records"] if x["tick"]==64)["rows"][idx]["correct_donor"]["prob"]
+              def step(s,t,ev):
+                  fire=ev[t-1]
+                  e=torch.cat([fire,fire]).float()[None,:,None,None]*pulse
+                  return apply((1-e)*s+e*s.flip(0))
+              def detail(prob):
+                  m=sum(digitmass(prob,d) for d in range(1,9))
+                  p=digitmass(prob,3)
+                  return dict(p=p,conditional=p/max(m,1e-30),digit_mass=m,
+                      top_digit=max(digits,key=lambda k:digitmass(prob,int(k))),
+                      top_token=tok.decode([int(prob.argmax())]),rank=int((prob>prob[digits["3"]].max()).sum())+1)
+              def rms(x):return float(x.square().mean().sqrt())
+              def sim(x,y):return float(torch.nn.functional.cosine_similarity(x.flatten(),y.flatten(),dim=0))
+              def get(s,i=idx):return s[:,i].clone()
+              def evaluate(s,i=idx):return detail(read(s)[1,i])
+              ablated=events.clone();ablated[4,idx]=False
+              s=h.clone();z=h.clone()
+              states={};lineage=[]
+              ages=(5,9,13,21,32,40,48,53,56,60,64,65,70,80,96)
+              for t in range(97):
+                  if t:s=step(s,t,events);z=step(z,t,ablated)
+                  if t>=5:
+                      g=get(s);a=get(z);wg=get(s,N+idx);wa=get(z,N+idx)
+                      delta=g-a;wrong_delta=wg-wa
+                      row=dict(tick=t,delta_rms=rms(delta)/float(target),donor_delta_rms=rms(delta[0])/float(target),
+                          recipient_delta_rms=rms(delta[1])/float(target),wrong_delta_rms=rms(wrong_delta)/float(target),
+                          correct_wrong_cos=sim(delta,wrong_delta))
+                      lineage.append(row)
+                      if t in ages:
+                          states[t]=(s.clone(),z.clone())
+                          row.update(correct=evaluate(s),ablated=evaluate(z))
+                          print("LINEAGE",json.dumps(row),flush=True)
+              expected=original;actual=evaluate(states[64][0])["p"];base=evaluate(states[64][1])["p"]
+              gate=.8<=actual/expected<=1.25 and base<actual/1000
+              print("REPRODUCTION",json.dumps(dict(original=expected,reproduced=actual,ablated=base,gate=gate)),flush=True)
+              report=dict(mode=mode,revision=model.config._commit_hash,original=expected,reproduced=actual,ablated=base,gate=gate,lineage=lineage,records=[],
+                  limitations=["one post-selected trajectory; same original frozen readout; no claim of generalization",
+                  "paired trajectory delta includes all downstream consequences of removing tick 5, not an independently identified semantic feature",
+                  "full exact delta with original future schedule is a positive control, mathematically reconstructing the original state",
+                  "no-message continuation isolates autonomous development but does not match the original schedule",
+                  "wrong-donor and random vectors matched by per-region RMS; wrong-content directions may share nonsemantic components"])
+              def save():Path("rescue_report.json").write_text(json.dumps(report,indent=2,allow_nan=False))
+              save()
+              assert gate, "Failed to reproduce original / tick-5-omitted spike before interventions"
+              caps=(32,53,64)
+              names=["native","tick5_omitted","tick5_sham","no_messages"]
+              names.extend(f"{suffix}_{cutoff}" for cutoff in caps for suffix in ("intact_silent","ablated_silent","sender_reset","receiver_reset"))
+              assert len(names)==N
+              index={k:j for j,k in enumerate(names)}
+              schedule=torch.zeros((192,N),dtype=torch.bool)
+              for j,tag in enumerate(names):
+                  if tag!="no_messages":
+                      schedule[:len(events),j]=events[:,idx]
+                  if tag=="tick5_omitted" or tag=="tick5_sham" or tag.startswith("ablated_silent"):
+                      schedule[4,j]=False
+                  if tag.rsplit("_",1)[-1] in ("32","53","64"):
+                      schedule[int(tag.rsplit("_",1)[-1]):,j]=False
+              q=h.clone()
+              for j in range(N):
+                  q[:,j]=h[:,idx]
+                  q[:,N+j]=h[:,N+idx]
+              frames={tag:[] for tag in names}
+              rx_path=torch.zeros(N)
+              prev=None
+              wall_motion=0.0
+              wall_observation=0.0
+              sham_rng=torch.Generator().manual_seed(512643)
+              probe={0,16,21,31,32,33,40,80,96,128,160,192} | set(range(1,11)) | set(range(46,73))
+              token_ids=digits["3"]
+              def read_full(prob):
+                  out=detail(prob)
+                  rest=prob.clone();rest[token_ids]=0
+                  out["full_margin"]=math.log(max(float(prob[token_ids].max()),1e-30))-math.log(max(float(rest.max()),1e-30))
+                  out["top_correct"]=int(prob.argmax()) in token_ids
+                  return out
+              def scalenorm(x):return rms(x)/float(target)
+              for t in range(1,193):
+                  clock=time.perf_counter()
+                  pre=q
+                  fire=schedule[t-1]
+                  ex=torch.cat([fire,fire]).float()[None,:,None,None]*pulse
+                  mix=(1-ex)*pre+ex*pre.flip(0)
+                  if t==5:
+                      j=index["tick5_sham"]
+                      actual=(pre[1,j]-pre[0,j])*pulse
+                      rand=torch.randn(actual.shape,generator=sham_rng)
+                      perturb=rand*(rms(actual)/max(rms(rand),1e-12))
+                      mix[0,j]=pre[0,j]+perturb
+                      mix[1,j]=pre[1,j]-perturb
+                  out=apply(mix)
+                  q=out.clone()
+                  if t in caps:
+                      q[0,index[f"sender_reset_{t}"]]=out[0,index["tick5_omitted"]]
+                      q[1,index[f"receiver_reset_{t}"]]=out[1,index["tick5_omitted"]]
+                  # Geometric tracking is light and performed on all ticks; readout only at declared probes.
+                  movement=out[1,:N]-mix[1,:N]
+                  rx_path+=movement.square().mean(dim=(-2,-1)).sqrt()/float(target)
+                  for j,n in enumerate(names):
+                      dx=mix[1,j]-pre[1,j]
+                      dy=movement[j]
+                      frames[n].append(dict(tick=t,exchange=bool(fire[j]) or (n=="tick5_sham" and t==5),
+                          exchange_rms=scalenorm(dx),exchange_last_pos_rms=scalenorm(dx[-1]),
+                          block_rms=scalenorm(dy),block_last_pos_rms=scalenorm(dy[-1]),
+                          block_cos_prev=sim(dy,prev[j]) if prev is not None else None,
+                          cumulative_block_path=float(rx_path[j]),
+                          recipient_gap_vs_no_message=scalenorm(q[1,j]-q[1,index["no_messages"]]),
+                          inter_region_gap=scalenorm(q[1,j]-q[0,j]),
+                          reset_rms=scalenorm(q[1,j]-out[1,j])))
+                  prev=movement.clone()
+                  wall_motion+=time.perf_counter()-clock
+                  if t in probe:
+                      clock=time.perf_counter()
+                      p=read(q)
+                      pm=read(mix) if (t in (5,53,70)) else None
+                      pr=read(pre) if pm is not None else None
+                      for j,n in enumerate(names):
+                          row=frames[n][-1]
+                          row["readout"]=read_full(p[1,j])
+                          if pm is not None:
+                              row["pre_mix_readout"]=read_full(pr[1,j])
+                              row["post_mix_readout"]=read_full(pm[1,j])
+                      wall_observation+=time.perf_counter()-clock
+              lines=["# Dense spike trace and paired sender/receiver resets","",
+                     "Pinned frozen Qwen3-0.6B, original archived arithmetic case. Tick 64 is a readout; the source exchange is tick 5.",
+                     "Reset the named region to its matched tick-5-omitted state, then prohibit all later exchange in that arm and its silent controls.",
+                     "", "| Arm | P(correct digit) at 64 | 80 | 96 | Full-vocabulary margin at 64 |",
+                     "|---|---:|---:|---:|---:|"]
+              for name,rows in frames.items():
+                  y={row["tick"]:row["readout"] for row in rows if "readout" in row}
+                  lines.append(f"| {name} | {y[64]['p']:.7g} | {y[80]['p']:.7g} | {y[96]['p']:.7g} | {y[64]['full_margin']:+.5f} |")
+              lines+=["",f"Main trace motion and logging: {wall_motion:.2f} s. Full-model readout probes: {wall_observation:.2f} s. Setup and reproduction excluded.",
+                     "One selected case; probabilities and margins are not a new solve. Full-sequence and last-position movement, direction between block updates, and immediate pre-/post-mix probes are in the artifact."]
+              for line in lines:print(line,flush=True)
+              for name in names:
+                  for row in frames[name]:
+                      if row["tick"] in (4,5,6,16,21,31,32,33,48,53,60,64,65,70,80,96,128,192):
+                          print("DENSE_PROBE",json.dumps(dict(arm=name,**row)),flush=True)
+              Path("dense_spike_trace.json").write_text(json.dumps(dict(report=report,curves=frames,
+                  seconds_motion=wall_motion,seconds_observation=wall_observation),indent=2,allow_nan=False))
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write("\n".join(lines)+"\n")
+          main()
+          PY
+          python -m py_compile dense_spike_trace.py
+          python -u dense_spike_trace.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qwen-dense-causal-spike-trace
+          path: |
+            dense_spike_trace.json
+            dense_spike_trace.py
