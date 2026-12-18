@@ -18,7 +18,7 @@ def contribution(z,W,b,V,c,R,rb,g):
         for a in range(4):out[a]+=d[m,a]*(f(1) if m==0 else q[m-1])
     return out*g,u,q,d
 @njit(cache=True)
-def forward(x,s0,h0,hist,age0,avg0,clock,last0,haslast,net0,W,b,V,c,R,rb,gates,g0,g0b,g2,g2b,gx,gxb,A,ab,enabled,packet,draw,explore,cooldown,rate,mem_enabled,initial_memory,initial_mailbox,anchor,mode):
+def forward(x,s0,h0,hist,age0,avg0,clock,last0,haslast,net0,W,b,V,c,R,rb,gates,g0,g0b,g2,g2b,gx,gxb,A,ab,enabled,packet,draw,explore,cooldown,rate,mem_enabled,initial_memory,initial_mailbox,anchor,mode,switch_to=None):
     k=V.shape[1]; S=np.zeros((138,6,4),np.float32);S[:33]=hist.reshape(33,6,4)
     h=h0.copy();age=age0.reshape(6,2).copy();avg=avg0.reshape(6).copy();last=last0.copy();net=net0.copy();s=s0.reshape(6,4).copy();integ=np.zeros(6,np.float32)
     Z=np.zeros((105,6,26),np.float32);U=np.zeros((105,6,k*32),np.float32);Q=np.zeros((105,6,k-1),np.float32);Y=np.zeros((105,6,k,4),np.float32);H=np.zeros((105,6,2),np.int64)
@@ -86,6 +86,10 @@ def forward(x,s0,h0,hist,age0,avg0,clock,last0,haslast,net0,W,b,V,c,R,rb,gates,g
                         v=np.sum(s[r]*memory[j])/(np.sqrt(np.sum(s[r]*s[r])*np.sum(memory[j]*memory[j]))+f(1e-6))
                         if v>score:best=j;score=v
                 if best>=0:remote[t,r,5]=memory[best]
+        # Optional diagnostic pulse ends before tick 12. The generator and history carry.
+        switched=t==11 and switch_to is not None
+        if t==11 and switch_to is not None:
+            x=switch_to
         # Mask current public state for the generator, direct routes and all delayed incoming messages.
         public=s.copy()
         for r in range(6):
@@ -94,7 +98,7 @@ def forward(x,s0,h0,hist,age0,avg0,clock,last0,haslast,net0,W,b,V,c,R,rb,gates,g
         if event:
             inp=np.zeros(37,np.float32);inp[:10]=x;inp[10:34]=public.reshape(24)/f(4);inp[34]=1
             hh=np.tanh(affine(np.tanh(affine(inp,g0,g0b)),g2,g2b));h=f(.5)*h+f(.5)*hh
-        if t==0 or event:xx=np.minimum(f(1),np.maximum(f(-1),x+f(.5)*np.tanh(affine(h,gx,gxb))))
+        if t==0 or event or switched:xx=np.minimum(f(1),np.maximum(f(-1),x+f(.5)*np.tanh(affine(h,gx,gxb))))
         for r in range(6):
             l=(r+5)%6;rr=(r+1)%6;dl=int(np.rint(age[r,0]));dr=int(np.rint(age[r,1]));li=t+32-dl;ri=t+32-dr
             if not active[t,r]:
@@ -142,4 +146,5 @@ def forward(x,s0,h0,hist,age0,avg0,clock,last0,haslast,net0,W,b,V,c,R,rb,gates,g
             policy_A[r]/=f(policy_n[r]);policy_b[r]/=f(policy_n[r])
     final_public=S[137].reshape(1,24).copy()
     return s.reshape(1,24),h.reshape(1,48),S[105:].reshape(1,33,24),age.reshape(1,6,2),avg.reshape(1,6),last,net,integ/f(105),counts,stats,cooldown,memory,mailbox,(Z,U,Q,Y,H,P,C,F,S,remote,active,isolated,visible,denies),final_public,blackout,mem_reads,request_count,fail_count,grant_count,policy_A,policy_b,inherited
+
 

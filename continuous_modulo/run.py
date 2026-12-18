@@ -49,7 +49,7 @@ class Lifetime:
         self.inactive=np.ones((105,6),np.float32)
         assert self.st['clock']==105*q['step'] and max(self.st['cooldown'])<=self.st['clock']
 
-    def advance(self,x,blocks):
+    def advance(self,x,blocks,switch_to=None,capture=False):
         st=self.st
         # A boundary takes a read-only reference copy. All recurrent variables carry.
         anchor=st['s'].reshape(6,4).copy()
@@ -58,13 +58,15 @@ class Lifetime:
             a=forward(x,st['s'],st['h'].reshape(48),st['hist'],st['age'],st['avg'],st['clock'],
                       st['last'].reshape(6,12),True,st['net'],*self.args,True,np.zeros(4,np.float32),
                       self.inactive,self.inactive,st['cooldown'],-1.,False,st['special_memory'],
-                      st['special_mailbox'],anchor,self.mode)
+                      st['special_mailbox'],anchor,self.mode,switch_to)
             assert not a[9][[2,3,7,8,9]].any() and a[13][10].all() and not a[13][11].any()
             assert np.array_equal(a[13][8][32].ravel(),st['s'].ravel())
             for i,k in enumerate(('s','h','hist','age','avg','last','net')):
                 st[k]=a[i].copy()
             for i,k in enumerate(('cooldown','special_memory','special_mailbox'),10):
                 st[k]=a[i].copy()
+            if capture:
+                self.probe=(a[13][0][:,0,:10].copy(),a[13][6].copy())
             self.route_counts=a[8][:,:4].copy()
             st['clock']+=105
             anchor=a[-1]
@@ -155,4 +157,5 @@ if __name__=='__main__':
     p.add_argument('out',type=pathlib.Path)
     p.add_argument('--smoke',action='store_true')
     run(**vars(p.parse_args()))
+
 
