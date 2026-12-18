@@ -83,7 +83,11 @@ jobs:
               return logits, trace, time.perf_counter()-t0
           
           def encode(p):
-              return tok(p,return_tensors="pt",add_special_tokens=False).input_ids
+              # Condition all arms on the same space that all of them emitted in run 1.
+              ids = tok(p,return_tensors="pt",add_special_tokens=False).input_ids
+              sep = tok.encode(" ",add_special_tokens=False)
+              assert len(sep)==1 and tok.decode(sep)==" ", "unexpected whitespace token"
+              return torch.cat((ids,torch.tensor([sep],dtype=ids.dtype)),dim=1)
           smoke=encode("Question: What is 2 + 3?\nAnswer:")
           zero=torch.zeros((smoke.shape[1],m.config.hidden_size))
           z0,_,_=run(smoke,zero,"none")
@@ -135,10 +139,10 @@ jobs:
                       "block_lane_calls":len(lanes)*L}
               cases.append(one)
               print("CASE",j,gold,{a:v["lanes"][0]["top"] for a,v in one["arms"].items()},flush=True)
-          report={"model":model_id,"revision":m.config._commit_hash,"layers":L,"metric":"unrestricted exact next-token digit, not full generated solution","cases":cases}
+          report={"model":model_id,"revision":m.config._commit_hash,"layers":L,"metric":"unrestricted exact next-token digit after fixed shared space; not full generated solution","cases":cases}
           Path("block-sharing-pilot.json").write_text(json.dumps(report,indent=2))
           lines=["# Synchronous frozen-Qwen block sharing","",
-                 f"{len(cases)} single-digit arithmetic prompts; unrestricted top-1 next-token digit. Lane A predesignated; both lanes are diagnostic only.",
+                 f"{len(cases)} single-digit arithmetic prompts; unrestricted top-1 next-token digit after a shared answer space. Lane A predesignated; both lanes are diagnostic only.",
                  "Identical-state, zero-coupling, and hard-swap permutation smoke tests passed.","",
                  "| Arm | Lane A exact | Both exact | Rescues vs no-share A | Harms vs no-share A | Block-lane calls/item |",
                  "|---|---:|---:|---:|---:|---:|"]
@@ -151,6 +155,14 @@ jobs:
               harm=sum(b and not a for a,b in zip(ok,base))
               lines.append(f'| {label} | {sum(ok)}/{len(ok)} | {both if label!="solo" else "N/A"} | {rescue} | {harm} | {v[0]["block_lane_calls"]} |')
           lines+=["","Same initial seeded difference across all two-lane arms. Peer updates are mixed after a completed block and before the next, never after the last block. No training, sampled tokens, or verifier feedback. Full per-block movement and answer-margin traces are in the artifact. Timing includes observation overhead and is not a throughput benchmark."]
+          lines += ["","| Arm | Final state-gap RMS (mean) | Gold margin delta vs no-share A (mean) | Changed top-token IDs vs no-share A |","|---|---:|---:|---:|"]
+          for label,*_ in configs[1:]:
+              v=[c["arms"][label] for c in cases]
+              base=[c["arms"]["no_share"] for c in cases]
+              gap=sum(r["trace"][-1]["outgoing_gap_rms"] for r in v)/len(v)
+              delta=sum(a["lanes"][0]["margin"]-b["lanes"][0]["margin"] for a,b in zip(v,base))/len(v)
+              changed=sum(a["lanes"][0]["top_id"]!=b["lanes"][0]["top_id"] for a,b in zip(v,base))
+              lines.append(f"| {label} | {gap:.6f} | {delta:+.6f} | {changed}/{len(v)} |")
           with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f: f.write("\n".join(lines)+"\n")
           print("\n".join(lines),flush=True)
           PY
