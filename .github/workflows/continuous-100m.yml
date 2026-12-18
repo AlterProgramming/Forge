@@ -1,0 +1,61 @@
+name: Continuous modulo 100M single lifetime
+on:
+  push:
+    branches: [research/continuous-100m-20261218]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: continuous-modulo-100m
+  cancel-in-progress: false
+jobs:
+  lifetime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Reserve ten minutes for final reporting
+        run: echo "STOP_AT=$(($(date +%s) + 12000))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            continuous_modulo
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch verified weights and previous live state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$base/16608408013/zip" -o parent.zip
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$base/17251908248/zip" -o previous.zip
+      - name: Continue from tick 651430080 for first 1024 visits
+        run: |
+          python -m pip install -q numpy==2.3.5 numba==0.62.1
+          python continuous_modulo/extend.py start
+          cp stream/summary.md first-pass.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: first-pass
+          path: first-pass.md
+          retention-days: 3
+      - name: Resume all state and finish the same 100M lifetime
+        run: python continuous_modulo/extend.py finish
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: continuous-100m-summary
+          path: stream/summary.md
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: continuous-100m-trajectory
+          path: stream/*.np*
+          retention-days: 14
+          if-no-files-found: error

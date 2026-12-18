@@ -65,6 +65,7 @@ class Lifetime:
                 st[k]=a[i].copy()
             for i,k in enumerate(('cooldown','special_memory','special_mailbox'),10):
                 st[k]=a[i].copy()
+            self.route_counts=a[8][:,:4].copy()
             st['clock']+=105
             anchor=a[-1]
             seq.append(a[13][8][33:].reshape(105,24).copy())
