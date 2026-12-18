@@ -1,0 +1,194 @@
+name: Hard modulo synchronous Qwen sharing
+on:
+  push:
+    branches: [research/qwen-hard-modulo-sharing-20261217]
+    paths: [.github/workflows/qwen-hard-modulo-sharing.yml]
+permissions:
+  contents: read
+jobs:
+  cpu-pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      OMP_NUM_THREADS: 4
+      MKL_NUM_THREADS: 4
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned inference runtime
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 safetensors
+      - name: Smoke controls and paired arithmetic pilot
+        shell: bash
+        run: |
+          cat > block_sharing.py <<'PY'
+          import json, os, random, time
+          from pathlib import Path
+          import torch
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          
+          torch.set_num_threads(4)
+          torch.set_num_interop_threads(1)
+          torch.manual_seed(64)
+          model_id = "Qwen/Qwen3-0.6B"
+          tok = AutoTokenizer.from_pretrained(model_id)
+          m = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.float32, attn_implementation="eager").eval()
+          layers = m.model.layers
+          L = len(layers)
+          torch.set_grad_enabled(False)
+          def rms(x):
+              return x.float().square().mean().sqrt().item()
+          def run(ids, noise, mode, alpha=0.1, cadence=1, seed_scale=0.001):
+              handles, trace = [], []
+              n = 1 if mode == "solo" else 2
+              t0 = time.perf_counter()
+              def seed(_m, args, kw):
+                  h = args[0] if args else kw["hidden_states"]
+                  if n == 2:
+                      eps = noise.to(h) * (rms(h[0]) * seed_scale / max(rms(noise), 1e-12))
+                      h = h + torch.stack((eps, -eps))
+                  return ((h, *args[1:]), kw) if args else (args, {**kw, "hidden_states": h})
+              handles.append(layers[0].register_forward_pre_hook(seed, with_kwargs=True))
+              def hook(i):
+                  def f(_m,args,kw,out):
+                      y = out[0] if isinstance(out,tuple) else out
+                      x = args[0] if args else kw["hidden_states"]
+                      if n != 2:
+                          return out
+                      a,b = x.unbind()
+                      da,db = (y-x).unbind()
+                      share = i < L-1 and (i+1) % cadence == 0
+                      z = y
+                      if share and mode == "partial":
+                          impulse = alpha*(db-da)
+                          z = y + torch.stack((impulse,-impulse))
+                      elif share and mode == "swap":
+                          z = y.flip(0)
+                      trace.append({"block":i+1, "share":bool(share and mode in ("partial","swap")),
+                          "incoming_gap_rms":rms(a-b),"local_update_gap_rms":rms(da-db),
+                          "exchange_rms":rms(z[0]-y[0]),"outgoing_gap_rms":rms(z[0]-z[1])})
+                      return (z,*out[1:]) if isinstance(out,tuple) else z
+                  return f
+              for i,layer in enumerate(layers):
+                  handles.append(layer.register_forward_hook(hook(i),with_kwargs=True))
+              try:
+                  with torch.inference_mode():
+                      logits=m(ids.repeat(n,1),use_cache=False,logits_to_keep=1).logits[:,-1,:].float()
+              finally:
+                  for handle in handles: handle.remove()
+              return logits, trace, time.perf_counter()-t0
+          
+          def encode(p):
+              # Condition all arms on the same space that all of them emitted in run 1.
+              ids = tok(p,return_tensors="pt",add_special_tokens=False).input_ids
+              sep = tok.encode(" ",add_special_tokens=False)
+              assert len(sep)==1 and tok.decode(sep)==" ", "unexpected whitespace token"
+              return torch.cat((ids,torch.tensor([sep],dtype=ids.dtype)),dim=1)
+          smoke=encode("Question: What is 2 + 3?\nAnswer:")
+          zero=torch.zeros((smoke.shape[1],m.config.hidden_size))
+          z0,_,_=run(smoke,zero,"none")
+          z1,_,_=run(smoke,zero,"partial")
+          assert torch.equal(z0[0],z0[1]) and torch.equal(z0,z1), "duplicate lanes diverged"
+          eps=torch.randn(zero.shape,generator=torch.Generator().manual_seed(17))
+          q0,_,_=run(smoke,eps,"none")
+          q1,_,_=run(smoke,eps,"partial",alpha=0)
+          qs,_,_=run(smoke,eps,"swap")
+          assert torch.equal(q0,q1), "zero exchange changed seeded forward"
+          assert torch.allclose(qs,q0.flip(0) if (L-1)%2 else q0,atol=0.0002,rtol=0.0001), "hard swap not a permutation"
+          assert (q0[0]-q0[1]).abs().max().item()>0, "seeded lanes do not diverge"
+          print("SMOKE PASS: identical copies, zero coupling, and pure swap controls",flush=True)
+          rng=random.Random(914006)
+          rows=[]
+          template="Give only the remainder as one digit.\nQuestion: What is 34 modulo 5?\nAnswer: 4\nQuestion: What is 25 modulo 7?\nAnswer: 4\nQuestion: {problem}\nAnswer:"
+          for family in ("large_integer","product_offset","modular_power"):
+              for index in range(12):
+                  mod=(5,7,8,9)[index%4]
+                  if family=="large_integer":
+                      a=rng.randint(10**7,10**9-1)
+                      problem=f"What is {a} modulo {mod}?"
+                      target=a%mod
+                  elif family=="product_offset":
+                      a,b,c=(rng.randint(12,999) for _ in range(3))
+                      problem=f"What is ({a} * {b} + {c}) modulo {mod}?"
+                      target=(a*b+c)%mod
+                  else:
+                      a,b=rng.randint(12,99),rng.randint(8,35)
+                      problem=f"What is {a} raised to the power {b}, modulo {mod}?"
+                      target=pow(a,b,mod)
+                  rows.append((family,template.format(problem=problem),str(target)))
+          configs=[("solo","solo",0,1,0),
+                   ("no_share","none",0,1,0.001),("hard_swap","swap",0,1,0.001),
+                   ("partial_0.01","partial",0.01,1,0.001),("partial_0.10","partial",0.10,1,0.001),
+                   ("sparse_0.10","partial",0.10,4,0.001),
+                   ("wide_no_share","none",0,1,0.02),("wide_partial_0.10","partial",0.10,1,0.02)]
+          def readout(v,targets,gold):
+              idx=int(v.argmax())
+              raw=tok.decode([idx],skip_special_tokens=False)
+              target_logit=max(float(v[t]) for t in targets)
+              keep=v.clone()
+              keep[targets]=-torch.inf
+              return {"top_id":idx,"top":raw,"exact":raw.strip()==gold,
+                      "margin":target_logit-float(keep.max()),"rank":int((v>target_logit).sum())+1}
+          cases=[]
+          for j,(family,prompt,gold) in enumerate(rows):
+              ids=encode(prompt)
+              eps=torch.randn((ids.shape[1],m.config.hidden_size),generator=torch.Generator().manual_seed(642000+j))
+              targets=sorted({tok.encode(s,add_special_tokens=False)[0] for s in (gold," "+gold)
+                              if len(tok.encode(s,add_special_tokens=False))==1})
+              assert targets
+              one={"case":j,"family":family,"prompt":prompt,"gold":gold,"arms":{}}
+              order=configs.copy()
+              random.Random(j+643).shuffle(order)
+              for label,mode,alpha,cadence,seed_scale in order:
+                  logits,trace,sec=run(ids,eps,mode,alpha,cadence,seed_scale)
+                  lanes=[readout(v,targets,gold) for v in logits]
+                  one["arms"][label]={"lanes":lanes,"trace":trace,"seconds_with_trace":sec,
+                      "block_lane_calls":len(lanes)*L}
+              cases.append(one)
+              print("CASE",j,gold,{a:v["lanes"][0]["top"] for a,v in one["arms"].items()},flush=True)
+          report={"model":model_id,"revision":m.config._commit_hash,"layers":L,"metric":"unrestricted exact next-token digit after fixed shared space; not full generated solution","cases":cases}
+          Path("hard-modulo-sharing.json").write_text(json.dumps(report,indent=2))
+          lines=["# Hard modulo: synchronous frozen-Qwen block sharing","",
+               f"{len(cases)} predeclared numeric prompts, unrestricted exact next digit after common answer whitespace.",
+               "Matched compute per two-lane arm. Lane A predesignated; lane B is diagnostic.",
+               "Identical-state, zero-coupling, and hard-swap permutation smoke tests passed.","",
+               "| Arm | Lane A exact | Both exact | A paired rescues | A paired harms | A rescues when both matched no-share lanes miss | Final gap RMS | Mean margin change |",
+               "|---|---:|---:|---:|---:|---:|---:|---:|"]
+          for label,*_ in configs:
+              key="wide_no_share" if label.startswith("wide_") else "no_share"
+              v=[c["arms"][label] for c in cases]
+              base=[c["arms"][key] for c in cases]
+              ok=[r["lanes"][0]["exact"] for r in v]
+              paired=[r["lanes"][0]["exact"] for r in base]
+              both=sum(len(r["lanes"])==2 and all(z["exact"] for z in r["lanes"]) for r in v)
+              rescue=sum(a and not b for a,b in zip(ok,paired))
+              harm=sum(b and not a for a,b in zip(ok,paired))
+              misses=[i for i,k in enumerate(base) if not any(z["exact"] for z in k["lanes"])]
+              from_both_wrong=sum(ok[i] for i in misses)
+              gap=sum(r["trace"][-1]["outgoing_gap_rms"] for r in v)/len(v) if label!="solo" else 0
+              delta=sum(a["lanes"][0]["margin"]-b["lanes"][0]["margin"] for a,b in zip(v,base))/len(v)
+              lines.append(f"| {label} | {sum(ok)}/{len(ok)} | {both if label!='solo' else 'N/A'} | {rescue} | {harm} | {from_both_wrong}/{len(misses)} | {gap:.6f} | {delta:+.6f} |")
+          lines+=["","Solo misses by family:"]
+          for family in ("large_integer","product_offset","modular_power"):
+              subset=[c for c in cases if c["family"]==family]
+              misses=sum(not c["arms"]["solo"]["lanes"][0]["exact"] for c in subset)
+              lines.append(f"- {family}: {misses}/{len(subset)}")
+          solo_wrong=[c for c in cases if not c["arms"]["solo"]["lanes"][0]["exact"]]
+          lines+=["",f"On the {len(solo_wrong)} native-solo misses, exact results by arm: "+json.dumps({
+              label:sum(c["arms"][label]["lanes"][0]["exact"] for c in solo_wrong) for label,*_ in configs}),
+              "No training, sampled inputs, or verifier feedback. Exact digits only; no claim about complete generated solutions."]
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f: f.write("\n".join(lines)+"\n")
+          print("\n".join(lines),flush=True)
+          PY
+          python -m py_compile block_sharing.py
+          python -u block_sharing.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hard-modulo-qwen-block-sharing
+          path: |
+            hard-modulo-sharing.json
+            block_sharing.py
