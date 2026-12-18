@@ -1,0 +1,71 @@
+name: Continuous modulo and unseen remainder bit
+on:
+  push:
+    branches: [research/modulo-continuous-20261218]
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+env:
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+  PYTHONUNBUFFERED: '1'
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: [16608408013, 16608588804]
+        seed: [71, 211]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            continuous_modulo
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Load original checkpoint archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/${{ matrix.artifact }}/zip" -o parent.zip
+      - name: Run frozen continuous streams
+        run: |
+          python -m pip install -q numpy==2.3.5 numba==0.62.1
+          python continuous_modulo/run.py ${{ matrix.artifact }} ${{ matrix.seed }} parent.zip results
+          python continuous_modulo/report.py results 1 | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-${{ matrix.artifact }}-${{ matrix.seed }}
+          path: results/
+          if-no-files-found: warn
+  aggregate:
+    needs: replay
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            continuous_modulo
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: replay-*
+          path: matrix
+      - name: Pooled results and coverage
+        if: always()
+        shell: bash
+        run: |
+          python3 continuous_modulo/report.py matrix 4 | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: continuous-modulo-summary
+          path: summary.md
