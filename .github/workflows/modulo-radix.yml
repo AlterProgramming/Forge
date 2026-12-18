@@ -1,0 +1,41 @@
+name: Modulo radix switch under 200k ticks
+on:
+  push:
+    branches: [research/modulo-radix-200k-20261218]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            continuous_modulo
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Load frozen weights and final 100M state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$base/16608408013/zip" -o parent.zip
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$base/17267161360/zip" -o trace.zip
+      - name: Compare identical pairs in both bases
+        run: |
+          python -m pip install -q numpy==2.3.5 numba==0.62.1
+          python continuous_modulo/radix.py
+          cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modulo-radix-comparison
+          path: results/
+          retention-days: 14
