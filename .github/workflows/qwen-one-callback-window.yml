@@ -1,0 +1,213 @@
+name: Frozen Qwen one-callback timing
+on:
+  push:
+    branches: [research/qwen-one-callback-window-20261217]
+    paths: [.github/workflows/qwen-one-callback-window.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  cpu-window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    env:
+      OMP_NUM_THREADS: 4
+      MKL_NUM_THREADS: 4
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned CPU runtime
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 safetensors
+      - name: Verify original spike artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16791406149/zip" > original.zip
+          echo 'd22e4921e40920c8ea25ee81edffaee3683167a171b31b4c98f5b5efdc819b06  original.zip' | sha256sum -c -
+          python -m zipfile -e original.zip original
+      - name: Reproduce spike and test one native exchange at a time
+        shell: bash
+        run: |
+          cat > callback_window.py <<'PY'
+          import json, math, time, os
+          import torch
+          from transformers import AutoModelForCausalLM, AutoTokenizer
+          torch.set_num_threads(4)
+          torch.manual_seed(42)
+          threshold=.01
+          pulse=.20
+          active_ticks=128
+          total_ticks=192
+          cooldown=4
+          name="Qwen/Qwen3-0.6B"
+          model=AutoModelForCausalLM.from_pretrained(name,revision="c1899de289a04d12100db370d81485cdf75e47ca",torch_dtype=torch.float32,attn_implementation="eager").eval().requires_grad_(False)
+          tok=AutoTokenizer.from_pretrained(name,revision="c1899de289a04d12100db370d81485cdf75e47ca")
+          def enc(s): return tok(s,add_special_tokens=False).input_ids
+          def one(s):
+              ids=enc(str(s))
+              assert len(ids)==1,(s,ids)
+              return ids
+          def prompt(a,b): return enc("A = ")+one(a)+enc("\nB = ")+one(b)+enc("\nA + B =")
+          pairs=[(a,b) for a in (1,2,3,4) for b in (1,2)]+[(a,b) for a in (1,2,3,4) for b in (3,4)]
+          N=len(pairs)
+          # Wrong donor is a matched permutation of the same digit set.
+          wrong=[((a+1)%4+1,b) for a,b in pairs]
+          ids=torch.tensor([prompt(a,"?") for a,b in pairs+wrong]+[prompt("?",b) for a,b in pairs+pairs])
+          oracle_ids=torch.tensor([prompt(a,b) for a,b in pairs])
+          digits={str(i): sorted(set(enc(str(i))[-1:] + enc(" "+str(i))[-1:])) for i in range(1,9)}
+          def digitmass(p,d): return float(p[digits[str(d)]].sum())
+          def score(p,truth,alternative):
+              v=digitmass(p,truth);w=digitmass(p,alternative)
+              return dict(prob=v,wrong_prob=w,log_margin=math.log(max(v,1e-30))-math.log(max(w,1e-30)),top_digit=max(digits,key=lambda d:digitmass(p,d)))
+          @torch.inference_mode()
+          def main():
+              t0=time.perf_counter()
+              core=model.model
+              layer=core.layers[14]
+              h=model(ids,use_cache=False,output_hidden_states=True).hidden_states[14].float()
+              h=h.reshape(2,2*N,h.shape[-2],h.shape[-1])
+              B,T,D=h.shape[1:]
+              pos=torch.arange(T).unsqueeze(0).expand(2*B,-1)
+              mask=torch.full((2*B,1,T,T),float("-inf")).triu(1)
+              pe=core.rotary_emb(h.reshape(2*B,T,D),pos)
+              target=h.square().mean().sqrt()
+              def norm(x): return x*target/x.square().mean(dim=(-2,-1),keepdim=True).sqrt().clamp_min(1e-12)
+              h=norm(h)
+              def apply(x):
+                  y=layer(x.reshape(2*B,T,D),attention_mask=mask,position_ids=pos,use_cache=False,position_embeddings=pe)
+                  return norm((y[0] if isinstance(y,tuple) else y).reshape(2,B,T,D))
+              def read(x):
+                  def inject(mod,args,kwargs):
+                      v=x.reshape(2*B,T,D)
+                      if args:return (v,*args[1:]),kwargs
+                      return args,{**kwargs,"hidden_states":v}
+                  hook=layer.register_forward_pre_hook(inject,with_kwargs=True)
+                  try: return model(ids,use_cache=False,logits_to_keep=1).logits[:,-1,:].float().softmax(-1).reshape(2,B,-1)
+                  finally:hook.remove()
+              oracle=model(oracle_ids,use_cache=False,logits_to_keep=1).logits[:,-1,:].float().softmax(-1)
+              oracle_rows=[score(oracle[i],a+b,wrong[i][0]+b) for i,(a,b) in enumerate(pairs)]
+              print("ORACLE",json.dumps(oracle_rows),flush=True)
+              from pathlib import Path
+              from statistics import mean
+              old=json.loads(Path("original/adaptive_report.json").read_text())
+              assert old["revision"]==model.config._commit_hash
+              assert old["pairs"]==[list(x) for x in pairs]
+              events=torch.tensor(old["arms"]["adaptive"]["events"],dtype=torch.bool).T
+              idx=pairs.index((2,1)); assert idx==2
+              mode="one_callback_window"
+              original=next(x for x in old["arms"]["adaptive"]["records"] if x["tick"]==64)["rows"][idx]["correct_donor"]["prob"]
+              def step(s,t,ev):
+                  fire=ev[t-1]
+                  e=torch.cat([fire,fire]).float()[None,:,None,None]*pulse
+                  return apply((1-e)*s+e*s.flip(0))
+              def detail(prob):
+                  m=sum(digitmass(prob,d) for d in range(1,9))
+                  p=digitmass(prob,3)
+                  return dict(p=p,conditional=p/max(m,1e-30),digit_mass=m,
+                      top_digit=max(digits,key=lambda k:digitmass(prob,int(k))),
+                      top_token=tok.decode([int(prob.argmax())]),rank=int((prob>prob[digits["3"]].max()).sum())+1)
+              def rms(x):return float(x.square().mean().sqrt())
+              def sim(x,y):return float(torch.nn.functional.cosine_similarity(x.flatten(),y.flatten(),dim=0))
+              def get(s,i=idx):return s[:,i].clone()
+              def evaluate(s,i=idx):return detail(read(s)[1,i])
+              ablated=events.clone();ablated[4,idx]=False
+              s=h.clone();z=h.clone()
+              states={};lineage=[]
+              ages=(5,9,13,21,32,40,48,53,56,60,64,65,70,80,96)
+              for t in range(97):
+                  if t:s=step(s,t,events);z=step(z,t,ablated)
+                  if t>=5:
+                      g=get(s);a=get(z);wg=get(s,N+idx);wa=get(z,N+idx)
+                      delta=g-a;wrong_delta=wg-wa
+                      row=dict(tick=t,delta_rms=rms(delta)/float(target),donor_delta_rms=rms(delta[0])/float(target),
+                          recipient_delta_rms=rms(delta[1])/float(target),wrong_delta_rms=rms(wrong_delta)/float(target),
+                          correct_wrong_cos=sim(delta,wrong_delta))
+                      lineage.append(row)
+                      if t in ages:
+                          states[t]=(s.clone(),z.clone())
+                          row.update(correct=evaluate(s),ablated=evaluate(z))
+                          print("LINEAGE",json.dumps(row),flush=True)
+              expected=original;actual=evaluate(states[64][0])["p"];base=evaluate(states[64][1])["p"]
+              gate=.8<=actual/expected<=1.25 and base<actual/1000
+              print("REPRODUCTION",json.dumps(dict(original=expected,reproduced=actual,ablated=base,gate=gate)),flush=True)
+              report=dict(mode=mode,revision=model.config._commit_hash,original=expected,reproduced=actual,ablated=base,gate=gate,lineage=lineage,records=[],
+                  limitations=["one post-selected trajectory; same original frozen readout; no claim of generalization",
+                  "paired trajectory delta includes all downstream consequences of removing tick 5, not an independently identified semantic feature",
+                  "full exact delta with original future schedule is a positive control, mathematically reconstructing the original state",
+                  "no-message continuation isolates autonomous development but does not match the original schedule",
+                  "wrong-donor and random vectors matched by per-region RMS; wrong-content directions may share nonsemantic components"])
+              def save():Path("rescue_report.json").write_text(json.dumps(report,indent=2,allow_nan=False))
+              save()
+              assert gate, "Failed to reproduce both original and tick-5-ablated baselines"
+              start=32
+              callbacks=(33,40,53,64,80,96,128,192)
+              lags=(0,4,11,16,32,64)
+              observe=sorted({start,64,96,128,192,256} | {a-1 for a in callbacks} |
+                             {a+k for a in callbacks for k in lags})
+              truth_ids=digits["3"]
+              def inspect(p):
+                  out=detail(p)
+                  x=p.clone()
+                  x[truth_ids]=0
+                  out["full_margin"]=math.log(max(float(p[truth_ids].max()),1e-30))-math.log(max(float(x.max()),1e-30))
+                  out["unrestricted_correct"]=int(p.argmax()) in truth_ids
+                  return out
+              curves={}
+              for history,init in zip(("intact_early_history","tick5_omitted_history"),states[start]):
+                  q=init.clone()
+                  labels=("no_callback",)+tuple(map(str,callbacks))
+                  case_slots=tuple(range(len(labels)))
+                  for j in case_slots:
+                      q[:,j]=init[:,idx]
+                      q[:,N+j]=init[:,N+idx]
+                  schedule=torch.zeros((max(observe),N),dtype=torch.bool)
+                  for j,a in enumerate(callbacks,1):schedule[a-1,j]=True
+                  bins={label:[] for label in labels}
+                  for t in range(start,max(observe)+1):
+                      if t>start:q=step(q,t,schedule)
+                      if t not in observe:continue
+                      p=read(q)
+                      for j,label in enumerate(labels):
+                          if j and t not in ({int(label)-1,64,96,128,192,256} | {int(label)+k for k in lags}):continue
+                          state_gap=rms((q[:,j]-q[:,0])[1])/float(target)
+                          bins[label].append(dict(tick=t,correct_donor=inspect(p[1,j]),wrong_donor=inspect(p[1,N+j]),recipient_gap_vs_silent=state_gap))
+                  curves[history]=bins
+                  for label,rows in bins.items():
+                      print("CALLBACK_TRACE",json.dumps(dict(history=history,callback=label,rows=rows)),flush=True)
+              lines=["# One-callback timing — frozen Qwen",
+                     "",
+                     "Reproduced the original tick-64 spike and its tick-5 ablation before proceeding.",
+                     "Same archived prompt, weights and native exchange. Keep history through tick 32, then allow zero or one ordinary exchange at a preset tick. No later exchanges, no patched states, no training.",
+                     "",
+                     "| History | Callback tick | Log-odds shift vs silent at +4 | +16 | +32 | +64 | Gold probability at +64 |",
+                     "|---|---:|---:|---:|---:|---:|---:|"]
+              for history,bins in curves.items():
+                  silent={r["tick"]:r for r in bins["no_callback"]}
+                  for t in callbacks:
+                      by={r["tick"]:r for r in bins[str(t)]}
+                      shifts=[by[t+k]["correct_donor"]["full_margin"]-silent[t+k]["correct_donor"]["full_margin"] for k in (4,16,32,64)]
+                      tail=by[t+64]["correct_donor"]["p"]
+                      lines.append(f"| {history} | {t} | "+" | ".join(f"{v:+.4f}" for v in shifts)+f" | {tail:.4g} |")
+              lines+=["","Full-vocabulary answer-vs-best-alternative margin, not candidate-only accuracy. A positive shift can leave the answer far from top rank.",
+                      "One archived source trajectory and an externally chosen intervention time. This is not evidence of self-triggered reactivation or transfer to new problems."]
+              report["callback_curves"]=curves
+              report["summary"]=lines
+              Path("callback_timing_report.json").write_text(json.dumps(report,indent=2,allow_nan=False))
+              with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write("\n".join(lines)+"\n")
+              print("\n".join(lines),flush=True)
+          main()
+          PY
+          python -m py_compile callback_window.py
+          python -u callback_window.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qwen-one-callback-timing
+          path: |
+            callback_timing_report.json
+            rescue_report.json
+            callback_window.py
