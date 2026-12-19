@@ -1,0 +1,47 @@
+name: Repeat visits and matched remainder relationships
+on:
+  push:
+    branches: [research/modulo-relations-20261219]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            continuous_modulo
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch original weights and 100M endpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$base/16608408013/zip" -o parent.zip
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$base/17267161360/zip" -o trace.zip
+      - name: Compare revisits, hold inputs, exchange divisors
+        run: |
+          python -m pip install -q numpy==2.3.5 numba==0.62.1
+          python continuous_modulo/relationships.py
+          cat results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modulo-relations-summary
+          path: results/summary.md
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: modulo-relations-traces
+          path: results/*.npz
+          compression-level: 0
+          retention-days: 14
