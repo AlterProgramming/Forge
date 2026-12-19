@@ -1,0 +1,269 @@
+name: Six-region Qwen - fresh hard-case benchmark, 100M vs 1B
+on:
+  push:
+    branches: [research/qwen-six-rhythm-fresh-20261219]
+    paths: [.github/workflows/six-qwen-fresh-challenge.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: six-qwen-fresh-challenge-20261219
+  cancel-in-progress: false
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        dataset: [math500, gsm8k]
+        group: [0, 1, 2, 3]
+    env:
+      RING_MODE: live
+      PERIOD_CAP: 4093
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      NUMBA_NUM_THREADS: '1'
+      TOKENIZERS_PARALLELISM: 'false'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          path: source
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU model and original kernel dependencies
+        run: |
+          python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install transformers==4.57.3 peft==0.18.0 accelerate safetensors numpy==2.2.6 numba==0.61.2 'math-verify[antlr4_9_3]==0.9.0'
+      - name: Verify donor artifacts and benchmark manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat source/seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip source/experiment
+          cp source/oracle_kernel.py source/experiment/
+          mkdir -p checkpoint donors/100m donors/1b benchmark_results
+          restore() {
+            local id="$1" sha="$2" label="$3"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$label.zip"
+            echo "$sha  $label.zip" | sha256sum -c -
+            unzip -p "$label.zip" checkpoint.pt > "donors/$label/checkpoint.pt"
+          }
+          restore 16365477650 0d83115b3111fedc8ea2577bea8970c506a72831bce37ac7fcbf002ae21ba6e4 100m
+          restore 16918892233 b7e3e3be7cc23369a9fc30cab05ba97ef74485fe8460ff508c12527c3fffe246 1b
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16687428335/zip" > manifest.zip
+          echo 'a87070114e3978c0b97c263ffb21583dd6d7444a6b242c4429538cd03cc7216c  manifest.zip' | sha256sum -c -
+          python -m zipfile -e manifest.zip math_manifest
+          python - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          import torch
+          checks={'100m':(16365477650,100000005),'1b':(16918892233,1000000050)}
+          def digest(b):return hashlib.sha256(b).hexdigest()
+          manifest={}; sigs={}; parents={}
+          for age,(artifact,ticks) in checks.items():
+              p=Path(f'donors/{age}/checkpoint.pt')
+              q=torch.load(p,map_location='cpu',weights_only=True)
+              m,s=q['model'],q['runtime']
+              assert int(s['clock'])==105*q['step']==ticks and q['rate']==0
+              assert m['V'].shape==(6,7,32,4) and m['gates'].numel()==105*6
+              assert m['A'].shape[:2]==(6,7) and m['A'].shape[2]>=4
+              assert m['ab'].shape==(6,m['A'].shape[2])
+              assert [s[k].numel() for k in ('s','age','avg','h')]==[24,12,6,48]
+              used={k:m[k] for k in ('A','ab','gates')}
+              used.update({k:v for k,v in m.items() if k.startswith('generator.')})
+              used.update({f'runtime.{k}':s[k] for k in ('age','avg','h')})
+              assert all(torch.isfinite(v).all() for v in used.values())
+              sigs[age]={k:(tuple(v.shape),str(v.dtype)) for k,v in used.items()}
+              parents[age]=(q['parent_sha'],q['digest'])
+              manifest[age]=dict(artifact=artifact,ticks=ticks,checkpoint_sha256=digest(p.read_bytes()),
+                                 native_phase={'mod105':ticks%105,'mod11':ticks%11},
+                                 used_tensor_sha256={k:digest(v.contiguous().view(torch.uint8).numpy().tobytes()) for k,v in used.items()})
+          assert sigs['100m']==sigs['1b'] and parents['100m']==parents['1b']
+          assert manifest['100m']['used_tensor_sha256']!=manifest['1b']['used_tensor_sha256']
+          Path('benchmark_results/transfer.json').write_text(json.dumps(manifest,indent=2))
+          print('TRANSFER_VERIFIED',json.dumps(manifest),flush=True)
+          PY
+      - name: Bind verified donor to original six-region engine
+        run: |
+          set -euo pipefail
+          FILTER_REVISION="$(python -c "from huggingface_hub import model_info; print(model_info('Qwen/Qwen2.5-0.5B-Instruct').sha)")"
+          echo "FILTER_REVISION=$FILTER_REVISION" >> "$GITHUB_ENV"
+          python - <<'PY'
+          from pathlib import Path
+          def patch(path,old,new):
+              p=Path('experiments')/path;s=p.read_text()
+              assert s.count(old)==1,(path,old)
+              t=s.replace(old,new)
+              compile(t,str(p),'exec');p.write_text(t)
+          p='qwen_six_rhythm_inherited.py'
+          patch(p,'import copy, hashlib, json, math, resource, sys, time','import copy, hashlib, json, math, os, resource, sys, time')
+          patch(p,'assert q["runtime"]["clock"]==463365000==q["step"]*105 and q["rate"]==0',
+                  'assert q["runtime"]["clock"]==int(os.environ["DONOR_TICKS"])==q["step"]*105 and q["rate"]==0\nassert hashlib.sha256(cp.read_bytes()).hexdigest()==os.environ["DONOR_SHA"]')
+          patch(p,'AutoTokenizer.from_pretrained(name)','AutoTokenizer.from_pretrained(name,revision="c1899de289a04d12100db370d81485cdf75e47ca")')
+          patch(p,'AutoModelForCausalLM.from_pretrained(name,torch_dtype=','AutoModelForCausalLM.from_pretrained(name,revision="c1899de289a04d12100db370d81485cdf75e47ca",torch_dtype=')
+          for p in ('qwen_463m_36region.py','qwen_463m_anytick_calc.py','rhythm_whole_system.py'):
+              patch(p,'assert hashlib.sha256(cp.read_bytes()).hexdigest()=="9b7eccb86f0aaefdda8abae53329e4808371c508b2dcc3cde3e7a583c17c65fd"',
+                      'assert hashlib.sha256(cp.read_bytes()).hexdigest()==__import__("os").environ["DONOR_SHA"]')
+          p='six_shared_qwen.py'
+          patch(p,'FILTER_TOKENIZER=AutoTokenizer.from_pretrained(ps.MODELS[3])',
+                  'FILTER_TOKENIZER=AutoTokenizer.from_pretrained(ps.MODELS[3],revision=__import__("os").environ["FILTER_REVISION"])')
+          patch(p,'filter_model=ps.MODELS[3],message=a.message,adapter=ps.adapter_sha)',
+                 'filter_model=ps.MODELS[3],filter_revision=__import__("os").environ["FILTER_REVISION"],message=a.message,adapter=ps.adapter_sha,\n                  checkpoint_sha256=hashlib.sha256(ps.cp.read_bytes()).hexdigest(),checkpoint_ticks=int(ps.runtime["clock"]))')
+          PY
+          python -m py_compile experiments/six_shared_qwen.py
+          python experiments/standard_math.py --check
+      - name: Prescreen a disjoint pool with standalone Qwen
+        env:
+          DATASET: ${{ matrix.dataset }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          install -m 444 donors/100m/checkpoint.pt checkpoint/checkpoint.pt
+          export DONOR_TICKS=100000005
+          export DONOR_SHA="$(sha256sum checkpoint/checkpoint.pt | cut -d' ' -f1)"
+          echo '{"job_logs_reviewed":51,"prior_runs":[49152680421,49157709566,49174305238,49141157400,49669428411,49631813184,49607665587,49611092398,49635181472,49900935523,49582190289,49888713837,49869216930,49864106568],"excluded":["gsm8k-0083","gsm8k-0120","gsm8k-0433","gsm8k-0474","gsm8k-0583","gsm8k-0693","gsm8k-0991","gsm8k-1101","gsm8k:1101","gsm8k:120","gsm8k:474","gsm8k:693","gsm8k:991","math500:124","math500:130","math500:288","math500:413","math500:419","math500:431","math500:440","math500:459","test/algebra/2080.json","test/algebra/2680.json","test/algebra/2780.json","test/algebra/351.json","test/algebra/972.json","test/number_theory/753.json","test/precalculus/1172.json","test/precalculus/1281.json","test/precalculus/1300.json","test/precalculus/145.json","test/precalculus/499.json"]}' > benchmark_results/history_audit.json
+          cat > experiments/fresh_challenge_screen.py <<'PY'
+          import hashlib,json,os,random,re,time
+          from pathlib import Path
+          import torch
+          from six_shared_qwen import ps,bind_one,SUFFIX,grade
+          torch.set_num_threads(2)
+          ds=os.environ['DATASET']; group=int(os.environ['GROUP'])
+          root=Path('math_manifest'); p=root/(ds+'.jsonl')
+          manifest=json.loads((root/'manifest.json').read_text())[ds]
+          assert hashlib.sha256(p.read_bytes()).hexdigest()==manifest['sha256']
+          rows=[json.loads(l) for l in p.read_text().splitlines()]
+          assert len(rows)==manifest['count']
+          audit=json.loads(Path('benchmark_results/history_audit.json').read_text())
+          observed=set(audit['excluded'])
+          order=list(range(len(rows)));random.Random(20261215).shuffle(order)
+          old_seed_order=list(range(len(rows)));random.Random(0).shuffle(old_seed_order)
+          excluded=set(order[:64])|set(old_seed_order[:64])|set(manifest['smoke_indices'])
+          excluded|={i for i,x in enumerate(rows) if x['id'] in observed or f'{ds}:{i}' in observed}
+          def normalize(s):return ' '.join(s.lower().split())
+          banned={normalize(rows[i]['problem']) for i in excluded}
+          # Assign unique normalized prompts to one group before any model sees them.
+          eligible=[]; seen=set(banned)
+          for shard,index in enumerate(order):
+              row=rows[index]; normalized=normalize(row['problem'])
+              if normalized in seen or re.search(r'\b(?:rsa|diffie.hellman|discrete logarithm|cryptograph\w*|encryption)\b',normalized):continue
+              seen.add(normalized); eligible.append((shard,index))
+          random.Random(2026121901+(ds=='gsm8k')).shuffle(eligible)
+          candidates=eligible[group::4][:12]
+          assert len(candidates)==12
+          result=[]
+          @torch.inference_mode()
+          def evaluate(shard,index):
+              case=rows[index]
+              if not grade(r'\boxed{'+case['gold']+'}',case['gold'])['correct']:return None
+              ring=ps.Ring(ps.model,ps.tok,ps.layer,ps.MODELS[0],1001);ring.index=0
+              bind_one(ring,case['problem']+SUFFIX)
+              ids=ring.ids;start=time.perf_counter()
+              y=ring.model.generate(input_ids=ids,attention_mask=torch.ones_like(ids),do_sample=False,num_beams=1,
+                                    max_new_tokens=1024,max_time=150,use_cache=True,pad_token_id=ring.tok.eos_token_id)
+              trace=y[0,ids.shape[1]:].tolist()
+              answer=ring.tok.decode(trace,skip_special_tokens=True)
+              score=grade(answer,case['gold'])
+              if score['grade_error'] is not None:return None
+              eos=bool(trace and trace[-1] in ring.eos)
+              # A completed wrong boxed result is stronger evidence than a time cap.
+              tier=('solved' if score['correct'] else 'wrong_boxed_eos' if eos and score['extracted'] is not None else
+                    'no_box_eos' if eos else 'token_limit' if len(trace)==1024 else 'wall_cap')
+              return dict(dataset=ds,group=group,shard=shard,index=index,case_id=case['id'],baseline_tier=tier,
+                          output=answer,gold=case['gold'],tokens=len(trace),eos=eos,seconds=time.perf_counter()-start,
+                          revision=getattr(ring.model.config,'_commit_hash',None),adapter=ps.adapter_sha,**score)
+          for shard,index in candidates:
+              x=evaluate(shard,index)
+              if x is not None:
+                  result.append(x)
+                  print('BASELINE_SCREEN',json.dumps({k:v for k,v in x.items() if k not in ('output','gold')}),flush=True)
+          priorities=['wrong_boxed_eos','no_box_eos','token_limit','wall_cap','solved']
+          selected=sorted(result,key=lambda x:priorities.index(x['baseline_tier']))[:3]
+          assert len(selected)==3 and len({x['case_id'] for x in selected})==3
+          Path('benchmark_results/selection.json').write_text(json.dumps(dict(dataset=ds,group=group,
+                   candidate_source='pinned manifest, excludes audited examples and first 64 of both historical orders',
+                   excluded_count=len(excluded),screened=result,selected=selected),indent=2))
+          print('CHALLENGE_SELECTED',json.dumps([(x['case_id'],x['shard'],x['baseline_tier']) for x in selected]),flush=True)
+          PY
+          python -u experiments/fresh_challenge_screen.py
+      - name: Run the matched 100M and 1B challenge pairs
+        env:
+          DATASET: ${{ matrix.dataset }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          s=json.load(open('benchmark_results/selection.json'))
+          open('selected_shards.txt','w').write('\n'.join(str(x['shard']) for x in s['selected'])+'\n')
+          PY
+          failures=0; i=0
+          while read -r shard; do
+            if [ $(( (GROUP+i)%2 )) = 0 ]; then arms="100m 1b"; else arms="1b 100m"; fi
+            for age in $arms; do
+              install -m 444 "donors/$age/checkpoint.pt" checkpoint/checkpoint.pt.tmp
+              mv -f checkpoint/checkpoint.pt.tmp checkpoint/checkpoint.pt
+              export DONOR_TICKS="$(python -c 'import json,sys;print(json.load(open("benchmark_results/transfer.json"))[sys.argv[1]]["ticks"])' "$age")"
+              export DONOR_SHA="$(sha256sum checkpoint/checkpoint.pt | cut -d' ' -f1)"
+              out="scratch_runs/$shard/$age"
+              ev="benchmark_results/$shard/$age"
+              mkdir -p "$out" "$ev"
+              if ! python -u experiments/six_shared_qwen.py --shard "$shard" --dataset "$DATASET" --owner r1 --arm adaptive_leak --ticks-per-token 105 --start replay --message intact --context free --intervene-after 0 --tokens 1024 --wall-cap 2700 --manifest math_manifest --output "$out" | tee "$ev/run.log"; then
+                failures=$((failures+1)); continue
+              fi
+              cp "$out/summary.json" "$ev/"
+              python - "$out/report.json" "$ev/report.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          report=json.loads(Path(sys.argv[1]).read_text())
+          keep='dataset case_id case_index dataset_revision prompt gold correct extracted grade_error identity expression_owner arm source_clock native_ticks emitted_tokens finish_reason layer_calls per_region_calls final_periods seconds tokens_requested ticks_per_token communication_edges causal_probes cache_checks output'
+          Path(sys.argv[2]).write_text(json.dumps({k:report[k] for k in keep.split()},indent=2))
+          PY
+            done
+            i=$((i+1))
+          done < selected_shards.txt
+          export PAIR_FAILURES="$failures"
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          root=Path('benchmark_results'); selection=json.loads((root/'selection.json').read_text())
+          donors=json.loads((root/'transfer.json').read_text()); pairs=[]
+          for screen in selection['selected']:
+              paths=[root/str(screen['shard'])/k/'report.json' for k in ('100m','1b')]
+              if not all(p.is_file() for p in paths):continue
+              a,b=[json.loads(p.read_text()) for p in paths]
+              for k in ('dataset','case_id','dataset_revision','prompt','gold','tokens_requested','ticks_per_token','arm','expression_owner'):
+                  assert a[k]==b[k],k
+              for k in ('models','shared_weights','states','revision','filter_revision','adapter','message'):
+                  assert a['identity'][k]==b['identity'][k],k
+              assert a['identity']['states']==6 and a['identity']['message']=='intact'
+              assert a['case_id']==screen['case_id'] and a['case_index']==screen['index']
+              assert a['identity']['revision']==screen['revision'] and a['identity']['adapter']==screen['adapter']
+              out={'dataset':a['dataset'],'case_id':a['case_id'],'standalone':screen['baseline_tier'],
+                   'standalone_correct':screen['correct'],'requested_ticks':a['tokens_requested']*a['ticks_per_token']}
+              for label,r in zip(('100m','1b'),(a,b)):
+                  assert r['source_clock']==r['identity']['checkpoint_ticks']==donors[label]['ticks']
+                  assert r['identity']['checkpoint_sha256']==donors[label]['checkpoint_sha256']
+                  assert r['native_ticks']>0 and r['layer_calls']>0 and sum(map(sum,r['communication_edges']))>0
+                  assert r.get('grade_error') is None
+                  out[label]={k:r[k] for k in ('correct','extracted','gold','native_ticks','emitted_tokens','finish_reason','layer_calls','per_region_calls','final_periods','seconds')}
+              print('BENCHMARK_PAIR',json.dumps(out),flush=True)
+              pairs.append(out)
+              (root/'pairs.json').write_text(json.dumps(pairs,indent=2))
+          assert len(pairs)==3 and int(os.environ['PAIR_FAILURES'])==0
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fresh-${{ matrix.dataset }}-group-${{ matrix.group }}
+          path: benchmark_results/
+          if-no-files-found: warn
+          retention-days: 30
