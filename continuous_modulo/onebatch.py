@@ -115,10 +115,17 @@ def train():
           'update norm',np.linalg.norm(trained-m),'weights changed',sum(trained!=m),flush=True)
     np.savez_compressed(OUT/'batch.npz',base=m,trained=trained,grad=avg,live=st,clock=clock,
         order=order,test=test,pool=pool,record=record,tape=e.tape.nbytes,err=err,clip=factor)
+    save_checkpoint(np.load(OUT/'batch.npz'))
+
+def save_checkpoint(batch):
+    # Also reconstructs the checkpoint from the first run's packed batch.npz.
+    model,snap,pool=load()
+    assert np.array_equal(pack(model,snap)[0],batch['base']) and np.array_equal(pool,batch['pool'])
+    trained,st,clock=batch['trained'],batch['live'],int(batch['clock'])
     model.update(unpack(trained,model,KEYS))
     snap.update(unpack(st,snap,STATE));snap['s']=snap['hist'][:,-1].copy();snap['clock']=clock
     snap.pop('done',None)
-    np.savez_compressed(OUT/'trained.npz',**model,**snap)
+    np.savez_compressed(OUT/'after_update.npz',**model,**snap)
 def validate():
     from radix import start
     from run import Lifetime
@@ -224,6 +231,10 @@ def report(b,base,trained):
     print(md,flush=True)
     (OUT/'summary.md').write_text(md)
 if __name__=='__main__':
+    import sys
+    if len(sys.argv)==3 and sys.argv[1]=='--restore-batch':
+        with np.load(sys.argv[2]) as batch:save_checkpoint(batch)
+        sys.exit(0)
     import concurrent.futures as cf
     validate()
     train()
