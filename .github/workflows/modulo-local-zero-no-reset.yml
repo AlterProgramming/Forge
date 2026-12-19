@@ -1,0 +1,232 @@
+name: Local Zero - five-hour no-reset lifetime continuation
+on:
+  push:
+    branches: ['research/modulo-local-zero-no-reset-20261219']
+    paths: ['.github/workflows/modulo-local-zero-no-reset.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: modulo-local-zero-no-reset-20261219
+  cancel-in-progress: false
+jobs:
+  continue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 335
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      ARM: local_zero
+      MODE: local
+      RATE: '0'
+      OUT: oracle_run
+      PARENT_ID: '16918892233'
+      PARENT_SHA: b7e3e3be7cc23369a9fc30cab05ba97ef74485fe8460ff508c12527c3fffe246
+      PARENT_TICKS: '1000000050'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e23e680d134968ad8eaf5b7717b45be8ce868f26
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install original dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Restore verified billion-tick state and archived native kernel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py experiment/
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$PARENT_ID/zip" > handoff.zip
+          echo "$PARENT_SHA  handoff.zip" | sha256sum -c -
+          mkdir -p "experiment/$OUT"
+          python -m zipfile -e handoff.zip "experiment/$OUT"
+          cd experiment
+          cp "$OUT/checkpoint.pt" parent_checkpoint.pt
+          cp "$OUT/v2_evidence/native_v2.cpp" "$OUT/v2_evidence/candidate_kernels.py" .
+          echo 'bbbf1cb247966cae5f34f6aebb4fe1a6498c38df49700a86f6f44b44d9c50606  native_v2.cpp' | sha256sum -c -
+          echo 'cbe24655f840133313649175f223711382dad0a3b533839fc4320ab3ab34d6a6  candidate_kernels.py' | sha256sum -c -
+          g++ -O3 -march=native -ffp-contract=off -fno-fast-math -shared -fPIC native_v2.cpp -o native_v2.so
+          python - <<'PY'
+          import hashlib, json, os, pathlib, torch
+          out=pathlib.Path(os.environ['OUT'])
+          cp=out/'checkpoint.pt'
+          q=torch.load(cp,weights_only=True,map_location='cpu')
+          s=json.loads((out/'night_summary.json').read_text())
+          assert hashlib.sha256(cp.read_bytes()).hexdigest()==s['checkpoint_sha256']
+          assert q['runtime']['clock']==105*q['step']==s['end_ticks']==int(os.environ['PARENT_TICKS'])
+          assert q['model']['V'].shape[1]==7 and q['rate']==0 and q['position']==q['step']%4096
+          start,period=567000,12288
+          assert q['reset_count']==(q['step']-start)//period
+          with open(os.environ['GITHUB_ENV'],'a') as f:
+              print(f"PARENT_RESETS={q['reset_count']}",file=f)
+              print(f"FIRST_LEGACY_BOUNDARY={start+period*(q['reset_count']+1)}",file=f)
+          PY
+          cat > fixed_shape_guard.py <<'PY'
+          import pathlib,torch
+          P=pathlib.Path(__file__).parent
+          parent=torch.load(P/"parent_checkpoint.pt",weights_only=True,map_location="cpu")
+          def tensor_signature(x):
+              if torch.is_tensor(x):return ("tensor",tuple(x.shape),str(x.dtype))
+              if isinstance(x,dict):return {k:tensor_signature(v) for k,v in x.items()}
+              if isinstance(x,(tuple,list)):return tuple(tensor_signature(v) for v in x)
+              return type(x).__name__
+          expected={k:tensor_signature(parent[k]) for k in ("model","mom","optimizer")}
+          identity=None
+          def checkpoint_guard(q):
+              assert q["model"]["V"].shape[1]==7
+              for k,v in expected.items():assert tensor_signature(q[k])==v,k
+          def guard(m,mom,opt):
+              assert m.k==7
+              assert {k:id(v) for k,v in m.named_parameters()}==identity
+              assert tensor_signature(m.state_dict())==expected["model"]
+              assert tensor_signature(mom)==expected["mom"]
+              assert tensor_signature(opt.state_dict())==expected["optimizer"]
+          def begin(m,mom,opt,q):
+              global identity
+              identity={k:id(v) for k,v in m.named_parameters()}
+              checkpoint_guard(q);guard(m,mom,opt)
+              for key in ("model","mom","optimizer"):
+                  invalid=dict(q);invalid[key]={}
+                  try:checkpoint_guard(invalid)
+                  except (AssertionError,KeyError):pass
+                  else:raise AssertionError("invalid checkpoint accepted")
+              m.k+=1
+              try:
+                  try:guard(m,mom,opt)
+                  except AssertionError:pass
+                  else:raise RuntimeError("invalid live module count accepted")
+              finally:m.k-=1
+              guard(m,mom,opt)
+          PY
+          python - <<'PY'
+          import pathlib, os, torch, hashlib, json
+          d=pathlib.Path(os.environ['OUT'])
+          q=torch.load(d/'checkpoint.pt',weights_only=True,map_location='cpu')
+          ticks=int(os.environ['PARENT_TICKS'])
+          assert q['runtime']['clock']==ticks==q['step']*105
+          if os.environ['MODE']!='original': assert q['rate']==float(os.environ['RATE'])
+          if os.environ['MODE']=='extension': assert q['kind']==os.environ['KIND']
+          (d/'night_handoff.json').write_text(json.dumps(dict(arm=os.environ['ARM'],artifact=int(os.environ['PARENT_ID']),archive_sha256=os.environ['PARENT_SHA'],checkpoint_sha256=hashlib.sha256((d/'checkpoint.pt').read_bytes()).hexdigest(),ticks=ticks)))
+          print('VERIFIED HANDOFF',ticks)
+          def replace_once(s,a,b):
+              assert s.count(a)==1, a
+              return s.replace(a,b)
+          def blob(p):
+              raw=p.read_bytes()
+              return hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+          if os.environ['MODE']=='local':
+              k=pathlib.Path('oracle_kernel.py'); t=pathlib.Path('oracle_train.py')
+              assert blob(k)=='1fd140cc3fbe37dca38fda73077b75cb78064ebd'
+              assert blob(t)=='b04ae7669385cd863a056287e2e0a633a01f4b1c'
+              s=k.read_text()
+              s=replace_once(s,'k=V.shape[1];dw=np.zeros_like(W);db=', 'k=V.shape[1];WT=np.ascontiguousarray(W.transpose(0,2,1));dw=np.zeros_like(WT);db=')
+              s=replace_once(s,'dw[r,i,index]+=du*z[i];dz[i]+=du*W[r,i,index]','dw[r,index,i]+=du*z[i];dz[i]+=du*WT[r,index,i]')
+              s=replace_once(s,'return dw,db,dv,dc,dR,drb,dA,dab','return np.ascontiguousarray(dw.transpose(0,2,1)),db,dv,dc,dR,drb,dA,dab')
+              compile(s,str(k),'exec'); k.write_text(s)
+              s=t.read_text()
+              s=replace_once(s,'import argparse, hashlib','import os, argparse, hashlib')
+              start=s.index('            for name in REG:\n                par=getattr(m,name);ma,sq=mom[name]\n')
+              end=s.index('            opt.step()',start)
+              old=s[start:end]
+              assert 'par[j].addcdiv_(ma[j],den,value=-.0003/(1-.9**t))' in old
+              new='''            for j in due.nonzero().flatten().tolist():
+                              t=int(cnt[j]); ps=[getattr(m,k)[j] for k in REG]
+                              ms=[mom[k][0][j] for k in REG]; ss=[mom[k][1][j] for k in REG]
+                              gs=[getattr(m,k).grad[j] for k in REG]
+                              torch._foreach_mul_(ms,.9);torch._foreach_add_(ms,gs,alpha=.1)
+                              torch._foreach_mul_(ss,.999);torch._foreach_addcmul_(ss,gs,gs,value=.001)
+                              den=torch._foreach_sqrt(ss);torch._foreach_div_(den,math.sqrt(1-.999**t));torch._foreach_add_(den,1e-8)
+                              torch._foreach_addcdiv_(ps,ms,den,value=-.0003/(1-.9**t))
+          '''
+              s=s[:start]+new+s[end:]
+              compile(s,str(t),'exec');t.write_text(s)
+              print('Local acceleration v1 applied to exact source')
+          paths=['org_advance.py']+([] if os.environ['MODE']=='original' else ['oracle_train.py'])
+          for name in paths:
+              p=pathlib.Path(name);s=p.read_text()
+              s=replace_once(s,'TARGET=952381','TARGET=9523809524')
+              if name=='oracle_train.py' and os.environ['MODE'] in ('local','extension'):
+                  s=replace_once(s,"    assert q['reset_count']==(q['step']-START)//RESET and q['write_count']<=q['reset_count']<=CAPACITY","    assert q['reset_count']==int(os.environ['PARENT_RESETS']) and 0<=q['write_count']<=min(q['reset_count'],CAPACITY)")
+                  s=replace_once(s,"        if (i-START)%RESET==0:\n            st,write_count,info=boundary(m,st,write_count,i);reset_count+=1;boundary_events.append(info);stats[9]=write_count;win[9]+=int(info['written'])","        if (i-START)%RESET==0 and i==int(os.environ['FIRST_LEGACY_BOUNDARY']):\n            assert reset_count==int(os.environ['PARENT_RESETS']) and st['clock']==i*105\n            print(f'PASSED LEGACY RESET BOUNDARY tick={st[\"clock\"]} without reset',flush=True)")
+              compile(s,name,'exec');p.write_text(s)
+          # Same native functions and grouped optimizer as the successful exact replay.
+          assert os.environ['MODE']=='local'
+          k=pathlib.Path('oracle_kernel.py')
+          s=k.read_text()+"\nfrom candidate_kernels import forward_native as forward, backward_native as backward\n"
+          compile(s,str(k),'exec');k.write_text(s)
+          t=pathlib.Path('oracle_train.py');s=t.read_text()
+          s=replace_once(s,'P=pathlib.Path(__file__).resolve().parent','P=pathlib.Path(__file__).resolve().parent\nfrom fixed_shape_guard import begin,guard,checkpoint_guard')
+          s=replace_once(s,'    assert first<=a.target','    assert cp.exists() and first<=a.target\n    begin(m,mom,opt,q)')
+          s=replace_once(s,'    for i in range(first+1,a.target+1):','    for i in range(first+1,a.target+1):\n        guard(m,mom,opt)')
+          s=replace_once(s,'        if i%1000==0 or i==a.target:','        guard(m,mom,opt);assert st["clock"]==i*105\n        if i%1000==0 or i==a.target:')
+          s=replace_once(s,"verify(q,src,d_full,a.rate,parent_sha);torch.save(q,out/'checkpoint.tmp')","verify(q,src,d_full,a.rate,parent_sha);checkpoint_guard(q);torch.save(q,out/'checkpoint.tmp')")
+          compile(s,str(t),'exec');t.write_text(s)
+          PY
+          python org_advance.py --verify
+          python oracle_train.py --rate 0 --smoke
+      - name: Execute five hours with atomic checkpoint recovery
+        working-directory: experiment
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          set +e
+          if [ "$MODE" = original ]; then
+            timeout --kill-after=20s 18000s python -u run_stage.py --target 9523809524
+          elif [ "$MODE" = extension ]; then
+            timeout --kill-after=20s 18000s python -u oracle_train.py --kind "$KIND" --rate "$RATE" --target 9523809524
+          else
+            timeout --kill-after=20s 18000s python -u oracle_train.py --rate "$RATE" --target 9523809524
+          fi
+          rc=$?
+          set -e
+          export TRAIN_RC="$rc" TRAIN_WALL="$(( $(date +%s) - start ))"
+          python - <<'PY'
+          import torch, pathlib, os, hashlib, json
+          p=pathlib.Path(os.environ['OUT']); cp=p/'checkpoint.pt'
+          q=torch.load(cp,weights_only=True,map_location='cpu')
+          clock=q['runtime']['clock']; parent=int(os.environ['PARENT_TICKS'])
+          assert clock==105*q['step'] and clock>parent
+          assert q['reset_count']==int(os.environ['PARENT_RESETS'])
+          assert q['step']>=int(os.environ['FIRST_LEGACY_BOUNDARY']), 'no saved progress past first historical reset boundary'
+          from fixed_shape_guard import checkpoint_guard
+          checkpoint_guard(q)
+          if os.environ['MODE']!='original': assert q['rate']==float(os.environ['RATE'])
+          if os.environ['MODE']=='extension': assert q['kind']==os.environ['KIND']
+          for dd in (q['model'],q['runtime']):
+              assert all(torch.isfinite(v).all() for v in dd.values() if torch.is_tensor(v) and v.is_floating_point())
+          log=p/'log.jsonl'
+          rows=[]
+          if log.exists():
+              for l in log.read_text().splitlines():
+                  try: r=json.loads(l)
+                  except json.JSONDecodeError: break
+                  if r['step']<=q['step']: rows.append(r)
+          if not rows or rows[-1]['step']<q['step']: rows.append(q['metrics'])
+          log.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+          (p/'checkpoint.tmp').unlink(missing_ok=True)
+          wall=int(os.environ['TRAIN_WALL']); rc=int(os.environ['TRAIN_RC'])
+          m=dict(arm=os.environ['ARM'],start_ticks=parent,end_ticks=clock,delta_ticks=clock-parent,wall_seconds=wall,ticks_per_second=(clock-parent)/max(1,wall),exit_code=rc,checkpoint_sha256=hashlib.sha256(cp.read_bytes()).hexdigest(),acceleration='archived-v2-full-shape-guard',recurrent_resets_added=0,first_legacy_boundary_tick=int(os.environ['FIRST_LEGACY_BOUNDARY'])*105,target_ticks=1000000000000,terminal_interventions='not run at time cutoff')
+          (p/'night_summary.json').write_text(json.dumps(m,indent=2))
+          print(json.dumps(m))
+          pathlib.Path(os.environ['GITHUB_STEP_SUMMARY']).write_text('```json\n'+json.dumps(m,indent=2)+'\n```\n')
+          assert rc in (0,124,137), 'unexpected trainer exit'
+          PY
+      - name: Preserve latest verified checkpoint and history
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-local-zero-no-reset-attempt-${{ github.run_attempt }}
+          path: experiment/oracle_run/
+          if-no-files-found: error
+          retention-days: 30
