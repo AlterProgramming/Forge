@@ -1,0 +1,37 @@
+name: Qwen NoT layer sensitivity and progressive conversion
+on:
+  push:
+    branches: [research/not-cheap-recurrent-20261220]
+    paths:
+      - 'scripts/qwen_not_progressive.py'
+      - '.github/workflows/qwen-not-progressive.yml'
+permissions:
+  contents: read
+jobs:
+  conversion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install CPU PyTorch and corpus libraries
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.5,<3'
+          python -m pip install 'transformers==4.57.3' 'datasets>=3,<5' safetensors
+      - name: Scout all layers and adaptively convert
+        env:
+          HF_HUB_DISABLE_TELEMETRY: '1'
+          OMP_NUM_THREADS: '4'
+          MKL_NUM_THREADS: '4'
+        run: |
+          python -u scripts/qwen_not_progressive.py --train-n 48 --val-n 8 --test-n 16 --length 64 --max-progressive 12 --threads 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qwen-not-progressive
+          path: |
+            progressive_results.json
+            progressive_checkpoint.pt
+          if-no-files-found: warn
