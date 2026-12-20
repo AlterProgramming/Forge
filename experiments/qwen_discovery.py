@@ -145,7 +145,7 @@ def run():
     gains=w['gates'].reshape(105,6).max(0).values.view(1,1,6,1)
     x=torch.tanh((anchor@donor.P)/scale)[:,None,None,:].expand(N,A,K,10)
     gh=donor.runtime['h'].float().reshape(1,1,1,48).expand(N,A,K,48).clone()
-    delta=torch.zeros_like(x)
+    delta=torch.zeros(N,A,K,D)
     s=torch.zeros(N,A,K,D)
     periods=torch.tensor([3,5,7,3,5,7])
     index=torch.arange(N)[:,None,None].expand(N,A,K)
