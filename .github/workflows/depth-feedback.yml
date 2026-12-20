@@ -40,7 +40,7 @@ jobs:
           echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
           python -m zipfile -e seed.zip source/experiment
           cp source/oracle_kernel.py source/experiment/
-          mkdir -p checkpoint donors/100m donors/1b benchmark_results
+          mkdir -p prior checkpoint donors/100m donors/1b benchmark_results
           restore() {
             local id="$1" sha="$2" label="$3"
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$label.zip"
@@ -82,7 +82,11 @@ jobs:
                       'assert hashlib.sha256(cp.read_bytes()).hexdigest()==__import__("os").environ["DONOR_SHA"]')
           PY
           mkdir -p depth_results
-          python -u experiments/depth_feedback.py | tee depth_results/output.log
+          sed -i 's/^with torch.inference_mode():$/if __name__ == "__main__":\n    torch.set_grad_enabled(False)/' experiments/depth_feedback.py
+          status=0
+          python -u experiments/depth_feedback.py | tee depth_results/output.log || status=1
+          python -u experiments/depth_canvas.py | tee depth_results/canvas.log || status=1
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
