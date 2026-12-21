@@ -1,0 +1,64 @@
+name: Tick gradient geometry and equal magnitude training
+on:
+  push:
+    branches: ['research/modulo-tick-cosines-20261220']
+    paths: ['.github/workflows/modulo-tick-cosines.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.5'
+      - name: Install the existing experiment dependencies
+        run: |
+          python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install numpy==2.3.5 numba==0.65.1 llvmlite==0.47.0
+      - name: Restore exact source and verified latest Local Zero checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat seed/part-* > seed.zip
+          echo '39b9377c002f6114f14f55c66609c95f46c6476c603a51b10002feac4db5db41  seed.zip' | sha256sum -c -
+          python -m zipfile -e seed.zip experiment
+          cp oracle_kernel.py oracle_train.py extension.py tick_cosines.py experiment/
+          test "$(git hash-object oracle_kernel.py)" = '1fd140cc3fbe37dca38fda73077b75cb78064ebd'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17386641964/zip" > handoff.zip
+          echo '99d6f94ba138b9dc38f216dd0a87264f545df6c3e1c18dfdea0004069ecc026a  handoff.zip' | sha256sum -c -
+          python -m zipfile -e handoff.zip experiment/handoff
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16918892233/zip" > early.zip
+          echo 'b7e3e3be7cc23369a9fc30cab05ba97ef74485fe8460ff508c12527c3fffe246  early.zip' | sha256sum -c -
+          python -m zipfile -e early.zip experiment/early
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17339542824/zip" > mid.zip
+          echo '592582fd26bd7333cd538d2bb93c38ba02afa28fb9332ada225eab88c589400f  mid.zip' | sha256sum -c -
+          python -m zipfile -e mid.zip experiment/mid
+          cd experiment
+          cp handoff/v2_evidence/native_v2.cpp handoff/v2_evidence/candidate_kernels.py .
+          echo 'bbbf1cb247966cae5f34f6aebb4fe1a6498c38df49700a86f6f44b44d9c50606  native_v2.cpp' | sha256sum -c -
+          echo 'cbe24655f840133313649175f223711382dad0a3b533839fc4320ab3ab34d6a6  candidate_kernels.py' | sha256sum -c -
+          g++ -O3 -march=native -ffp-contract=off -fno-fast-math -shared -fPIC native_v2.cpp -o native_v2.so
+      - name: Compare directions and run paired training
+        working-directory: experiment
+        run: python -u tick_cosines.py
+      - name: Preserve gradient traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: modulo-tick-cosines-105
+          path: experiment/gradient_results/
+          if-no-files-found: warn
+          retention-days: 30
